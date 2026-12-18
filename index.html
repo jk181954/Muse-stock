@@ -82,6 +82,8 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 .wstatus b.near{color:var(--near)}
 .followBtn{padding:6px 12px;border-radius:8px;font-size:13px;font-weight:900;cursor:pointer;border:1px solid var(--bdr2);color:var(--muted);background:var(--bg3);font-family:var(--sans);margin-top:6px}
 .followBtn.on{background:rgba(250,204,21,.15);border-color:rgba(250,204,21,.4);color:var(--pick)}
+.toTop{position:fixed;right:16px;bottom:20px;z-index:50;width:44px;height:44px;border-radius:50%;border:1px solid var(--bdr2);background:var(--bg3);color:var(--text);font-size:20px;cursor:pointer;display:none;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.toTop.show{display:block}
 </style>
 </head>
 <body>
@@ -127,6 +129,8 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 
 <footer id="footer"></footer>
 </div>
+
+<button class="toTop" id="toTop" title="回到最上方">↑</button>
 
 <script>
 "use strict";
@@ -677,6 +681,9 @@ if(latest) renderRun(latest.date);
 renderWatchCount();
 document.getElementById("watchBtn").addEventListener("click", showWatch);
 document.getElementById("backBtn").addEventListener("click", showMain);
+const toTop=document.getElementById("toTop");
+window.addEventListener("scroll", ()=>{ toTop.classList.toggle("show", window.scrollY>300); }, {passive:true});
+toTop.addEventListener("click", ()=>window.scrollTo({top:0, behavior:"smooth"}));
 document.getElementById("checkBtn").addEventListener("click", doCheck);
 document.getElementById("codeInput").addEventListener("keydown", e=>{ if(e.key==="Enter") doCheck(); });
 window.addEventListener("resize", ()=>{ charts.forEach(c=>c.render()); });
