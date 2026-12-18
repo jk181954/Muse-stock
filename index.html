@@ -71,6 +71,17 @@ canvas.chart{display:block;width:100%;height:300px;touch-action:pan-y;cursor:cro
 .checklist .ok{color:var(--bear)} .checklist .no{color:var(--bull)}
 footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-family:var(--mono)}
 @media(max-width:640px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}canvas.chart{height:260px}}
+.watchBar{display:flex;justify-content:flex-end;margin-bottom:12px}
+.watchBtn{padding:10px 18px;border-radius:10px;font-size:15px;font-weight:900;cursor:pointer;border:1px solid rgba(250,204,21,.4);color:var(--pick);background:rgba(250,204,21,.12);font-family:var(--sans)}
+.watchBtn .cnt{font-family:var(--mono);font-size:13px}
+.watchHead{margin-bottom:4px}
+.watchHead .tbtn{padding:8px 14px;font-size:13px}
+.wstatus{font-size:13px;color:var(--muted);font-family:var(--mono);margin:16px 0 6px;line-height:1.7}
+.wstatus b{color:var(--text)}
+.wstatus b.pick{color:var(--pick)}
+.wstatus b.near{color:var(--near)}
+.followBtn{padding:6px 12px;border-radius:8px;font-size:13px;font-weight:900;cursor:pointer;border:1px solid var(--bdr2);color:var(--muted);background:var(--bg3);font-family:var(--sans);margin-top:6px}
+.followBtn.on{background:rgba(250,204,21,.15);border-color:rgba(250,204,21,.4);color:var(--pick)}
 </style>
 </head>
 <body>
@@ -87,6 +98,8 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
   <div class="note">近榜觀察＝只差 1 個子項。資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。</div>
 </details>
 
+<div class="watchBar"><button class="watchBtn" id="watchBtn">★ 我的關注 <span id="watchCnt"></span></button></div>
+<div id="mainView">
 <div class="dates" id="dateNav"></div>
 
 <h2>通過清單 <span class="cnt" id="passCnt"></span></h2>
@@ -103,6 +116,13 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
   </div>
   <div class="note">只查得到資料檔裡有的股票：近 30 個交易日內曾經入選或近榜的股票才有 K 線資料。其他股票請看空間版。</div>
   <div id="checkResult"></div>
+</div>
+</div>
+
+<div id="watchView" style="display:none">
+  <div class="watchHead"><button class="tbtn" id="backBtn">← 回主清單</button></div>
+  <h2>★ 我的關注 <span class="cnt" id="watchCnt2"></span></h2>
+  <div id="watchList"></div>
 </div>
 
 <footer id="footer"></footer>
@@ -443,7 +463,7 @@ function cardHTML(rec, kind, runDate){
     <div class="chead">
       <div><div class="cname"><span class="code">${rec.code}</span>${rec.name} ${badge} <span class="badge mkt">${rec.market}</span></div>
       <div class="csub">${rec.ind||""} · ${runDate} 快照</div></div>
-      <div class="cprice"><div class="p">${fmt(rec.close)}</div><div class="d">高 200T ${sgn(rec.pct200)}%</div></div>
+      <div class="cprice"><div class="p">${fmt(rec.close)}</div><div class="d">高 200T ${sgn(rec.pct200)}%</div><button class="followBtn ${isWatched(rec.code)?"on":""}" data-code="${rec.code}">${isWatched(rec.code)?"★ 已關注":"☆ 關注"}</button></div>
     </div>
     <div class="stats">
       <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
@@ -505,6 +525,7 @@ function renderRun(date){
   nl.innerHTML = run.near_miss.length? run.near_miss.map(r=>cardHTML(r,"near",date)).join("") : `<div class="empty">當日沒有近榜的股票</div>`;
   pl.querySelectorAll(".card").forEach(wireCard);
   nl.querySelectorAll(".card").forEach(wireCard);
+  wireFollow(pl); wireFollow(nl);
 }
 function renderNav(){
   const nav=document.getElementById("dateNav");
@@ -532,9 +553,116 @@ function doCheck(){
   box.innerHTML=`<div style="margin:12px 0 4px;font-weight:900">最新交易日 ${s.dates[s.dates.length-1]}：<span style="color:${passed?BEAR:BULL}">${passed?"7 條全過":"未通過（差 "+failed.length+" 項）"}</span></div>
     <div class="checklist">${list}</div>` + cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   const card=box.querySelector(".card");
-  if(card){ const tmp=card.querySelector(".badge"); if(tmp) tmp.textContent = passed? "最新日入選":"最新日未過"; wireCard(card); }
+  if(card){ const tmp=card.querySelector(".badge"); if(tmp) tmp.textContent = passed? "最新日入選":"最新日未過"; wireCard(card); wireFollow(card); }
   const cv=box.querySelector("canvas.chart");
   if(cv){ const ch=charts[charts.length-1]; }
+}
+
+/* ---- 關注清單 ---- */
+const WL_KEY = "kongzhuan-watchlist";
+let WL_MEM = null;
+function loadWL(){
+  try{ const raw = localStorage.getItem(WL_KEY); if(raw) return JSON.parse(raw); }catch(e){}
+  if(WL_MEM) return WL_MEM;
+  return null;
+}
+function saveWL(list){
+  WL_MEM = list;
+  try{ localStorage.setItem(WL_KEY, JSON.stringify(list)); }catch(e){}
+}
+function isWatched(code){ const l = loadWL() || []; return l.includes(code); }
+function toggleWatch(code){
+  let l = loadWL() || [];
+  if(l.includes(code)) l = l.filter(c=>c!==code); else l.push(code);
+  saveWL(l);
+  renderWatchCount();
+  document.querySelectorAll(".followBtn").forEach(b=>{
+    const on = isWatched(b.dataset.code);
+    b.classList.toggle("on", on);
+    b.textContent = on ? "★ 已關注" : "☆ 關注";
+  });
+  if(document.getElementById("watchView").style.display !== "none") buildWatchCards();
+}
+function latestRun(){ return [...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0]; }
+function watchGroups(ev){
+  const c = ev.checks;
+  const g = [
+    !!c["1_跌深_maxDD>=30%"],
+    !!c["2_打底_low60>low早期"],
+    !!c["3_長期在下_連續20天"],
+    !!(c["4a_近10日站上200T"] && c["4b_站上後連續>=3天在上"] && c["4c_收盤仍在200T上"]),
+    !!(c["5a_收盤高200T_0-10%"] && c["5b_收盤在MA20_-5%~+5%"]),
+    !!c["6_量縮_vol3<vol20"],
+    !!(c["7a_20日均量>=500張"] && c["7b_收盤>=10元"])
+  ];
+  return g.filter(Boolean).length;
+}
+function renderWatchCount(){
+  const list = loadWL() || [];
+  const b = document.getElementById("watchCnt");
+  if(b) b.textContent = list.length ? "(" + list.length + ")" : "";
+  const c2 = document.getElementById("watchCnt2");
+  if(c2) c2.textContent = "共 " + list.length + " 檔";
+}
+function watchCardHTML(code, run){
+  const s = D.series[code];
+  const pick = run ? run.passed.find(x=>x.code===code) : null;
+  const near = run ? run.near_miss.find(x=>x.code===code) : null;
+  if(!s && !pick && !near){
+    return '<div class="empty">' + code + ' 資料已過期（連續 30 天沒進過榜，線圖資料已從檔案移除）<br><button class="tbtn" onclick="toggleWatch(\'' + code + '\')">✕ 移除</button></div>';
+  }
+  let status, html;
+  if(pick){
+    status = '<b class="pick">入選中</b> · 7 條全過';
+    html = cardHTML(pick, "pick", run.date);
+  } else if(near){
+    status = '<b class="near">近榜</b> · 只差：' + near.failed.map(k=>CHECK_LABELS[k]||k).join("、");
+    html = cardHTML(near, "near", run.date);
+  } else {
+    const ev = evalLatest(s);
+    const passed = Object.values(ev.checks).every(Boolean);
+    const failed = Object.keys(ev.checks).filter(k=>!ev.checks[k]);
+    const rec = {code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
+      pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
+      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, failed};
+    status = '<b>已出榜</b> · 7 條過 ' + watchGroups(ev) + ' 條';
+    html = cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
+  }
+  return '<div class="witem" data-code="' + code + '"><div class="wstatus">' + status + '</div>' + html + '</div>';
+}
+function buildWatchCards(){
+  const box = document.getElementById("watchList");
+  const list = loadWL() || [];
+  const run = latestRun();
+  if(!list.length){ box.innerHTML = '<div class="empty">還沒有關注的股票，回到主清單，點卡片上的「☆ 關注」就會出現在這裡。</div>'; return; }
+  box.innerHTML = list.map(code=>watchCardHTML(code, run)).join("");
+  box.querySelectorAll(".witem").forEach(item=>{
+    const code = item.dataset.code;
+    const inRun = run && (run.passed.some(x=>x.code===code) || run.near_miss.some(x=>x.code===code));
+    const card = item.querySelector(".card");
+    if(card){
+      if(!inRun){ const tmp = card.querySelector(".badge"); if(tmp) tmp.textContent = "已出榜"; }
+      wireCard(card); wireFollow(card);
+    }
+  });
+}
+function showWatch(){
+  document.getElementById("mainView").style.display = "none";
+  document.getElementById("watchView").style.display = "";
+  renderWatchCount();
+  buildWatchCards();
+  window.scrollTo(0,0);
+}
+function showMain(){
+  document.getElementById("watchView").style.display = "none";
+  document.getElementById("mainView").style.display = "";
+  window.scrollTo(0,0);
+}
+function wireFollow(scope){
+  scope.querySelectorAll(".followBtn").forEach(b=>{
+    if(b.dataset.wired) return; b.dataset.wired="1";
+    b.addEventListener("click", ()=>toggleWatch(b.dataset.code));
+  });
 }
 
 /* ---- init ---- */
@@ -546,6 +674,9 @@ document.getElementById("footer").textContent =
 renderNav();
 const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
 if(latest) renderRun(latest.date);
+renderWatchCount();
+document.getElementById("watchBtn").addEventListener("click", showWatch);
+document.getElementById("backBtn").addEventListener("click", showMain);
 document.getElementById("checkBtn").addEventListener("click", doCheck);
 document.getElementById("codeInput").addEventListener("keydown", e=>{ if(e.key==="Enter") doCheck(); });
 window.addEventListener("resize", ()=>{ charts.forEach(c=>c.render()); });
