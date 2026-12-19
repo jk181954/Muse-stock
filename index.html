@@ -21,8 +21,8 @@ details.conds{margin:12px 0 16px;background:var(--bg2);border:1px solid var(--bd
 details.conds summary{cursor:pointer;font-weight:900;color:var(--text);font-size:14px}
 details.conds ol{margin:6px 0 0 20px}
 .note{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.7}
-.dates{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
-.dbtn{padding:8px 12px;border-radius:8px;font-size:13px;font-family:var(--mono);font-weight:700;cursor:pointer;border:1px solid var(--bdr);color:var(--muted);background:var(--bg2)}
+.dates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:16px}
+.dbtn{padding:8px 4px;border-radius:8px;font-size:12px;font-family:var(--mono);font-weight:700;cursor:pointer;border:1px solid var(--bdr);color:var(--muted);background:var(--bg2);text-align:center;min-width:0}
 .dbtn.on{background:var(--blue);border-color:var(--blue);color:#fff}
 .dbtn small{font-weight:400;opacity:.8}
 h2{font-size:18px;font-weight:900;margin:18px 0 10px;display:flex;align-items:center;gap:8px}
@@ -71,6 +71,7 @@ canvas.chart{display:block;width:100%;height:300px;touch-action:pan-y;cursor:cro
 .checklist .ok{color:var(--bear)} .checklist .no{color:var(--bull)}
 footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-family:var(--mono)}
 @media(max-width:640px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}canvas.chart{height:260px}}
+@media(min-width:641px){.dates{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .watchBar{display:flex;justify-content:flex-end;margin-bottom:12px}
 .watchBtn{padding:10px 18px;border-radius:10px;font-size:15px;font-weight:900;cursor:pointer;border:1px solid rgba(250,204,21,.4);color:var(--pick);background:rgba(250,204,21,.12);font-family:var(--sans)}
 .watchBtn .cnt{font-family:var(--mono);font-size:13px}
