@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>空轉多拉回選股 · 每日篩選</title>
+<title>我的自選股 · 每日篩選</title>
 <script>document.write('<script src="screening_data.js?v=' + Date.now() + '"><\/script>');</script>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -84,20 +84,26 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 .followBtn.on{background:rgba(250,204,21,.15);border-color:rgba(250,204,21,.4);color:var(--pick)}
 .toTop{position:fixed;right:16px;bottom:20px;z-index:50;width:44px;height:44px;border-radius:50%;border:1px solid var(--bdr2);background:var(--bg3);color:var(--text);font-size:20px;cursor:pointer;display:none;box-shadow:0 4px 16px rgba(0,0,0,.4)}
 .toTop.show{display:block}
+
+.stratBar{display:flex;gap:8px;margin:4px 0 14px}
+.stratBtn{flex:1;padding:12px;border-radius:12px;font-size:16px;font-weight:900;cursor:pointer;border:1px solid var(--bdr2);color:var(--muted);background:var(--bg2);font-family:var(--sans)}
+.stratBtn.on{background:var(--blue);border-color:var(--blue);color:#fff}
 </style>
 </head>
 <body>
 <div class="wrap">
 <header>
-  <div class="eyebrow">Kong-Zhuan-Duo · Daily Screening</div>
-  <h1>空轉多<span class="accent">拉回</span>選股</h1>
+  <div class="eyebrow">My Picks · Daily Screening</div>
+  <h1>我的自選股</h1>
   <div class="update-info" id="updateInfo"></div>
 </header>
 
+<div class="stratBar"><button class="stratBtn on" data-s="kong">空轉多拉回</button><button class="stratBtn" data-s="liang">量縮測底</button></div>
+
 <details class="conds">
-  <summary>篩選條件（7 條，日線，上市＋上櫃，全部都要過）</summary>
+  <summary id="condSummary">篩選條件（7 條，日線，上市＋上櫃，全部都要過）</summary>
   <ol id="condList"></ol>
-  <div class="note">近榜觀察＝只差 1 個子項。資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。</div>
+  <div class="note" id="condNote">近榜觀察＝只差 1 個子項。資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。</div>
 </details>
 
 <div class="watchBar"><button class="watchBtn" id="watchBtn">★ 我的關注 <span id="watchCnt"></span></button></div>
@@ -134,7 +140,12 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 
 <script>
 "use strict";
-const D = window.SCREENING_DATA;
+let D = window.SCREENING_DATA;
+let STRAT = "kong";
+const DATA_KONG = window.SCREENING_DATA;
+const DATA_LIANG = (window.SCREENING_DATA.liang_runs && window.SCREENING_DATA.liang_runs.length)
+  ? {meta: window.SCREENING_DATA.liang_meta, runs: window.SCREENING_DATA.liang_runs, series: window.SCREENING_DATA.series}
+  : null;
 if (!D) document.body.innerHTML = "<div class='wrap'><p style='padding:40px'>資料檔 screening_data.js 載入失敗。</p></div>";
 
 const CHECK_LABELS = {
@@ -146,6 +157,65 @@ const CHECK_LABELS = {
   "5a_收盤高200T_0-10%":"5a 高200T 0-10%","5b_收盤在MA20_-5%~+5%":"5b 在MA20 -5%~+5%",
   "6_量縮_vol3<vol20":"6 量縮","7a_20日均量>=500張":"7a 均量≥500張","7b_收盤>=10元":"7b 收盤≥10元"
 };
+
+const LIANG_LABELS = {
+  "1_收盤>MA5":"1 收盤>MA5",
+  "2_收盤>MA20":"2 收盤>MA20",
+  "3_收盤>MA50":"3 收盤>MA50",
+  "4_20日最低收盤<20日最低MA20":"4 曾破MA20",
+  "5_成交張數>500":"5 量>500張",
+  "6_收盤<MA200x1.4":"6 收盤<MA200×1.4",
+  "7_MA200連10日上升":"7 MA200連10升"
+};
+function CL(){ return STRAT==="liang" ? LIANG_LABELS : CHECK_LABELS; }
+function evalLiang(s){
+  const c=s.close,v=s.volume,n=c.length;
+  const i=n-1;
+  const ma=(a,nn,j)=>{ let t=0; for(let k=j-nn+1;k<=j;k++) t+=a[k]; return t/nn; };
+  const ma5=ma(c,5,i), ma20=ma(c,20,i), ma50=ma(c,50,i), ma200=ma(c,200,i);
+  const lo20=Math.min.apply(null,c.slice(i-19));
+  const ma20s=[]; for(let j=i-19;j<=i;j++) ma20s.push(ma(c,20,j));
+  const lo20ma=Math.min.apply(null,ma20s);
+  const ma200s=[]; for(let j=i-10;j<=i;j++) ma200s.push(ma(c,200,j));
+  let up10=true; for(let k=1;k<ma200s.length;k++) if(!(ma200s[k]>ma200s[k-1])) up10=false;
+  const close=c[i];
+  const volLots=v[i]/1000;
+  const checks={
+    "1_收盤>MA5":close>ma5,
+    "2_收盤>MA20":close>ma20,
+    "3_收盤>MA50":close>ma50,
+    "4_20日最低收盤<20日最低MA20":lo20<lo20ma,
+    "5_成交張數>500":volLots>500,
+    "6_收盤<MA200x1.4":close<ma200*1.4,
+    "7_MA200連10日上升":up10
+  };
+  return {checks,close,ma5,ma20,ma50,ma200,pct200:(close-ma200)/ma200*100,
+    lo20,lo20ma,volLots,ma200chg10:(ma200s[ma200s.length-1]/ma200s[0]-1)*100,
+    pct20:null,dd:null,volRatio:null,vol20lots:null,cross:null,streak:0,belowRun:0};
+}
+function evalCurrent(s){ return STRAT==="liang" ? evalLiang(s) : evalLatest(s); }
+function watchGroupsLiang(ev){
+  return Object.values(ev.checks).filter(Boolean).length;
+}
+function watchGroupsCur(ev){ return STRAT==="liang" ? watchGroupsLiang(ev) : watchGroups(ev); }
+function switchStrategy(key){
+  if(key==="liang" && !DATA_LIANG) return;
+  STRAT = key;
+  D = key==="liang" ? DATA_LIANG : DATA_KONG;
+  document.querySelectorAll(".stratBtn").forEach(b=>b.classList.toggle("on", b.dataset.s===key));
+  document.getElementById("updateInfo").textContent =
+    "資料更新至 " + D.meta.latest_date + " 收盤 · 產生時間 " + D.meta.generated_at + "（UTC）· 母體 " + D.meta.universe + " 檔，取到 " + D.meta.fetched + " 檔 · 快照保留最近 30 個交易日";
+  document.getElementById("condList").innerHTML = D.meta.conditions.map(c=>"<li>"+c+"</li>").join("");
+  document.getElementById("condSummary").textContent = "篩選條件（" + D.meta.conditions.length + " 條，日線，上市＋上櫃，全部都要過）";
+  document.getElementById("condNote").textContent =
+    (key==="liang" ? "近榜觀察＝只差 1 條。" : "近榜觀察＝只差 1 個子項。") + "資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。";
+  renderNav();
+  const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
+  if(latest) renderRun(latest.date);
+  renderWatchCount();
+  showMain();
+}
+
 const MA_LIST = [5,10,20,60,120,200];
 const MA_COLORS = {5:"#e879f9",10:"#fbbf24",20:"#4f8cff",60:"#22c55e",120:"#a78bfa",200:"#f97316"};
 const BULL = "#ff4d6d", BEAR = "#22c55e", PICK = "#facc15", NEAR = "#22d3ee";
@@ -455,21 +525,21 @@ function updateLine(code, kind){
   const word = kind==="pick" ? "自首次入選以來" : "自首次近榜以來";
   return `圖表更新至 <b>${s.dates[s.dates.length-1].replace(/-/g,"/")}</b>（收 ${fmt(last)}，${word} <b class="${kind==='pick'?'':'near'}">${sgn(pct)}%</b>）`;
 }
-function cardHTML(rec, kind, runDate){
-  const s=D.series[rec.code];
-  const badge = kind==="pick"
-    ? `<span class="badge pick">入選 ${md(runDate)}</span>`
-    : `<span class="badge near">近榜 ${md(runDate)}</span>`;
-  const failed = kind==="near"
-    ? `<div class="failed">只差：${rec.failed.map(k=>CHECK_LABELS[k]||k).join("、")}</div>` : "";
-  const upd = s? updateLine(rec.code, kind) : "";
-  return `<div class="card ${kind}">
-    <div class="chead">
-      <div><div class="cname"><span class="code">${rec.code}</span>${rec.name} ${badge} <span class="badge mkt">${rec.market}</span></div>
-      <div class="csub">${rec.ind||""} · ${runDate} 快照</div></div>
-      <div class="cprice"><div class="p">${fmt(rec.close)}</div><div class="d">高 200T ${sgn(rec.pct200)}%</div><button class="followBtn ${isWatched(rec.code)?"on":""}" data-code="${rec.code}">${isWatched(rec.code)?"★ 已關注":"☆ 關注"}</button></div>
-    </div>
-    <div class="stats">
+
+function statsHTML(rec){
+  if(STRAT==="liang"){
+    return `<div class="stats">
+      <div class="stat"><div class="k">MA5</div><div class="v">${fmt(rec.ma5)}</div></div>
+      <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
+      <div class="stat"><div class="k">MA50</div><div class="v">${fmt(rec.ma50)}</div></div>
+      <div class="stat"><div class="k">MA200</div><div class="v">${fmt(rec.ma200)}</div></div>
+      <div class="stat"><div class="k">20日最低收盤</div><div class="v">${fmt(rec.lo20)}</div></div>
+      <div class="stat"><div class="k">20日最低MA20</div><div class="v">${fmt(rec.lo20ma)}</div></div>
+      <div class="stat"><div class="k">當日成交量</div><div class="v">${rec.volLots.toLocaleString()} 張</div></div>
+      <div class="stat"><div class="k">MA200 10日升幅</div><div class="v ${rec.ma200chg10>=0?'up':'dn'}">${sgn(rec.ma200chg10)}%</div></div>
+    </div>`;
+  }
+  return `    <div class="stats">
       <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
       <div class="stat"><div class="k">收盤高於 MA20</div><div class="v ${rec.pct20>=0?'up':'dn'}">${sgn(rec.pct20)}%</div></div>
       <div class="stat"><div class="k">站上 200T</div><div class="v">${rec.cross? md(rec.cross)+" · "+rec.streak+"天" : "--"}</div></div>
@@ -478,7 +548,24 @@ function cardHTML(rec, kind, runDate){
       <div class="stat"><div class="k">20日均量</div><div class="v">${rec.vol20lots.toLocaleString()} 張</div></div>
       <div class="stat"><div class="k">200T</div><div class="v">${fmt(rec.ma200)}</div></div>
       <div class="stat"><div class="k">長期在下最長</div><div class="v">${rec.belowRun} 天</div></div>
+    </div>`;
+}
+
+function cardHTML(rec, kind, runDate){
+  const s=D.series[rec.code];
+  const badge = kind==="pick"
+    ? `<span class="badge pick">入選 ${md(runDate)}</span>`
+    : `<span class="badge near">近榜 ${md(runDate)}</span>`;
+  const failed = kind==="near"
+    ? `<div class="failed">只差：${rec.failed.map(k=>CL()[k]||k).join("、")}</div>` : "";
+  const upd = s? updateLine(rec.code, kind) : "";
+  return `<div class="card ${kind}">
+    <div class="chead">
+      <div><div class="cname"><span class="code">${rec.code}</span>${rec.name} ${badge} <span class="badge mkt">${rec.market}</span></div>
+      <div class="csub">${rec.ind||""} · ${runDate} 快照</div></div>
+      <div class="cprice"><div class="p">${fmt(rec.close)}</div><div class="d">${STRAT==="liang" ? "高於 MA200 "+sgn(rec.pct200)+"%" : "高 200T "+sgn(rec.pct200)+"%"}</div><button class="followBtn ${isWatched(rec.code)?"on":""}" data-code="${rec.code}">${isWatched(rec.code)?"★ 已關注":"☆ 關注"}</button></div>
     </div>
+    ${statsHTML(rec)}
     ${failed}
     ${s? `<div class="toolbar">
       <button class="tbtn rng on" data-r="1Y">近1年</button>
@@ -534,7 +621,7 @@ function renderRun(date){
 function renderNav(){
   const nav=document.getElementById("dateNav");
   const sorted=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date));
-  nav.innerHTML=sorted.map(r=>`<button class="dbtn" data-date="${r.date}">${r.date.slice(5).replace("-","/")} <small>通過 ${r.passed.length} · 近榜 ${r.near_miss.length}</small></button>`).join("");
+  nav.innerHTML=sorted.map(r=>`<button class="dbtn" data-date="${r.date}">${r.date.slice(5).replace("-","/")} <small>入${r.passed.length} 近${r.near_miss.length}</small></button>`).join("");
   nav.querySelectorAll(".dbtn").forEach(b=>b.addEventListener("click", ()=>renderRun(b.dataset.date)));
 }
 
@@ -546,14 +633,14 @@ function doCheck(){
   if(!/^\d{4}$/.test(code)){ box.innerHTML=`<div class="empty">請輸入 4 位數代號</div>`; return; }
   const s=D.series[code];
   if(!s){ box.innerHTML=`<div class="empty">${code} 不在資料檔裡（只收近 30 個交易日內曾入選或近榜的股票）</div>`; return; }
-  const ev=evalLatest(s);
+  const ev=evalCurrent(s);
   const passed=Object.values(ev.checks).every(Boolean);
   const failed=Object.keys(ev.checks).filter(k=>!ev.checks[k]);
-  const list=Object.keys(CHECK_LABELS).filter(k=>k in ev.checks).map(k=>
-    `<div><span class="${ev.checks[k]?'ok':'no'}">${ev.checks[k]?'✓':'✗'}</span> ${CHECK_LABELS[k]}${k==='4a'?'（站上 '+ (ev.cross?md(ev.cross):'--') +'，'+ev.streak+'天）':''}${k==='5a'?'（'+sgn(ev.pct200)+'%）':''}${k==='5b'?'（'+sgn(ev.pct20)+'%）':''}</div>`).join("");
+  const list=Object.keys(CL()).filter(k=>k in ev.checks).map(k=>
+    `<div><span class="${ev.checks[k]?'ok':'no'}">${ev.checks[k]?'✓':'✗'}</span> ${CL()[k]}${k==='4a'?'（站上 '+ (ev.cross?md(ev.cross):'--') +'，'+ev.streak+'天）':''}${k==='5a'?'（'+sgn(ev.pct200)+'%）':''}${k==='5b'?'（'+sgn(ev.pct20)+'%）':''}</div>`).join("");
   const rec={code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
     pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, failed};
+    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma50:ev.ma50, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
   box.innerHTML=`<div style="margin:12px 0 4px;font-weight:900">最新交易日 ${s.dates[s.dates.length-1]}：<span style="color:${passed?BEAR:BULL}">${passed?"7 條全過":"未通過（差 "+failed.length+" 項）"}</span></div>
     <div class="checklist">${list}</div>` + cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   const card=box.querySelector(".card");
@@ -563,16 +650,19 @@ function doCheck(){
 }
 
 /* ---- 關注清單 ---- */
-const WL_KEY = "kongzhuan-watchlist";
-let WL_MEM = null;
+const WL_KEYS = {kong:"kongzhuan-watchlist", liang:"liangsuo-watchlist"};
+function wlKey(){ return WL_KEYS[STRAT] || WL_KEYS.kong; }
+let WL_MEM = {};
 function loadWL(){
-  try{ const raw = localStorage.getItem(WL_KEY); if(raw) return JSON.parse(raw); }catch(e){}
-  if(WL_MEM) return WL_MEM;
+  const k = wlKey();
+  if(WL_MEM[k]) return WL_MEM[k];
+  try{ const raw = localStorage.getItem(k); if(raw){ WL_MEM[k]=JSON.parse(raw); return WL_MEM[k]; } }catch(e){}
   return null;
 }
 function saveWL(list){
-  WL_MEM = list;
-  try{ localStorage.setItem(WL_KEY, JSON.stringify(list)); }catch(e){}
+  const k = wlKey();
+  WL_MEM[k] = list;
+  try{ localStorage.setItem(k, JSON.stringify(list)); }catch(e){}
 }
 function isWatched(code){ const l = loadWL() || []; return l.includes(code); }
 function toggleWatch(code){
@@ -620,16 +710,16 @@ function watchCardHTML(code, run){
     status = '<b class="pick">入選中</b> · 7 條全過';
     html = cardHTML(pick, "pick", run.date);
   } else if(near){
-    status = '<b class="near">近榜</b> · 只差：' + near.failed.map(k=>CHECK_LABELS[k]||k).join("、");
+    status = '<b class="near">近榜</b> · 只差：' + near.failed.map(k=>CL()[k]||k).join("、");
     html = cardHTML(near, "near", run.date);
   } else {
-    const ev = evalLatest(s);
+    const ev = evalCurrent(s);
     const passed = Object.values(ev.checks).every(Boolean);
     const failed = Object.keys(ev.checks).filter(k=>!ev.checks[k]);
     const rec = {code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
       pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, failed};
-    status = '<b>已出榜</b> · 7 條過 ' + watchGroups(ev) + ' 條';
+      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma50:ev.ma50, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
+    status = '<b>已出榜</b> · 7 條過 ' + watchGroupsCur(ev) + ' 條';
     html = cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   }
   return '<div class="witem" data-code="' + code + '"><div class="wstatus">' + status + '</div>' + html + '</div>';
@@ -678,6 +768,8 @@ document.getElementById("footer").textContent =
 renderNav();
 const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
 if(latest) renderRun(latest.date);
+document.querySelectorAll(".stratBtn").forEach(b=>b.addEventListener("click", ()=>switchStrategy(b.dataset.s)));
+if(!DATA_LIANG){ const lb=document.querySelector('.stratBtn[data-s="liang"]'); if(lb) lb.style.display="none"; }
 renderWatchCount();
 document.getElementById("watchBtn").addEventListener("click", showWatch);
 document.getElementById("backBtn").addEventListener("click", showMain);
