@@ -3,6 +3,7 @@ name: Daily Screening Update
 on:
   schedule:
     - cron: "15 8 * * 1-5"   # 台北時間 16:15，週一至週五（收盤後）
+    - cron: "0 10 * * 1-5"   # 台北時間 18:00，週一至週五（二次更新，補齊資料）
   workflow_dispatch:
 
 permissions:
