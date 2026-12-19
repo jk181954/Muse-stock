@@ -23,7 +23,7 @@ Actions 跑時有收盤，之後又變 null）。fetch() 會跳過收盤為 null
 
 用法：
   python update_screening.py                  # 每日模式：取最新交易日快照，附加到 screening_data.js（保留最近 30 個交易日）
-                                              # 同時補上量縮測底缺失的日期（例如 Yahoo 晚到才給收盤的那幾天）
+                                              # 同時補上 30 天內缺的空轉多快照與量縮測底缺失的日期（例如 Yahoo 晚到才給收盤的那幾天）
   python update_screening.py --dates 2026-12-11,2026-12-14,2026-12-15,2026-12-16,2026-12-17
                                               # 回補模式：為指定日期補量縮測底快照；空轉多快照已有的保留原樣、缺的才重算
   python update_screening.py --out screening_data.js --skip-calibration   # 測試用
@@ -574,15 +574,24 @@ def main():
         liang_list = merge_runs(old_liang, new_liang)
     else:
         # 每日模式：最新交易日兩策略一起算；同時補上量縮測底缺失的日期
-        # （例如 Yahoo 晚到才給收盤的那幾天），缺口只看快照日曆內的日期
+        # （例如 Yahoo 晚到才給收盤的那幾天），缺口只看快照日曆內的日期。
+        # 30 天回補：若最近 30 個交易日內有缺的空轉多快照（例如資料檔建立時
+        # 只從 12/11 開始算，缺 11/9–12/10），一併補上；之後每天只剩最新
+        # 一天要算。liang 缺口由下面的 gap_dates 從補齊後的 run_list 導出，
+        # 所以兩個策略的舊日期會在同一次跑完一起補齊。
         have_kong = {r["date"] for r in old_runs}
-        new_kong = []
-        if latest_date not in have_kong:
-            new_kong = list(evaluate_dates(data, [latest_date]).values())
+        all_dates = sorted({dt for _s, d in data.values()
+                            for dt in d["dates"] if dt <= latest_date})
+        window = all_dates[-KEEP_RUNS:]
+        missing_kong = [d for d in window if d not in have_kong]
+        new_kong = list(evaluate_dates(data, missing_kong).values()) if missing_kong else []
+        if missing_kong:
+            log(f"回補空轉多快照 {len(missing_kong)} 天："
+                f"{missing_kong[0]}–{missing_kong[-1]}")
         run_list = merge_runs(old_runs, new_kong)
-        last_liang = old_liang[-1]["date"] if old_liang else None
+        have_liang = {r["date"] for r in old_liang}
         gap_dates = sorted({r["date"] for r in run_list
-                            if (last_liang is None or r["date"] > last_liang)
+                            if r["date"] not in have_liang
                             and r["date"] <= latest_date})
         new_liang = list(evaluate_dates_liang(data, gap_dates).values()) if gap_dates else []
         if not new_kong and not new_liang:
