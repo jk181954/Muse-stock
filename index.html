@@ -97,9 +97,10 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
   <div class="eyebrow">My Picks · Daily Screening</div>
   <h1>我的自選股</h1>
   <div class="update-info" id="updateInfo"></div>
-  <div class="update-info">自動更新時間：週一至週五 16:15、18:00 · by cron-job.org</div>
+  <div class="update-info" id="autoUpdateLine">自動更新時間：週一至週五 16:15、18:00 · by cron-job.org</div>
 </header>
 
+<div class="stratBar" id="mktBar"><button class="stratBtn on" data-m="tw">台股</button><button class="stratBtn" data-m="us">美股</button></div>
 <div class="stratBar"><button class="stratBtn on" data-s="kong">空轉多拉回</button><button class="stratBtn" data-s="liang">量縮測底</button></div>
 
 <details class="conds">
@@ -115,7 +116,7 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 <h2>通過清單 <span class="cnt" id="passCnt"></span></h2>
 <div id="passList"></div>
 
-<h2>近榜觀察 <span class="cnt" id="nearCnt"></span></h2>
+<h2 id="nearH2">近榜觀察 <span class="cnt" id="nearCnt"></span></h2>
 <div id="nearList"></div>
 
 <div class="check">
@@ -124,7 +125,7 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
     <input id="codeInput" inputmode="numeric" placeholder="輸入代號，例如 2886" maxlength="6" />
     <button id="checkBtn">查詢</button>
   </div>
-  <div class="note">只查得到資料檔裡有的股票：近 30 個交易日內曾經入選或近榜的股票才有 K 線資料。其他股票請看空間版。</div>
+  <div class="note" id="checkNote">只查得到資料檔裡有的股票：近 30 個交易日內曾經入選或近榜的股票才有 K 線資料。其他股票請看空間版。</div>
   <div id="checkResult"></div>
 </div>
 </div>
@@ -144,10 +145,21 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 "use strict";
 let D = window.SCREENING_DATA;
 let STRAT = "kong";
+let MKT = "tw";
 const DATA_KONG = window.SCREENING_DATA;
 const DATA_LIANG = (window.SCREENING_DATA.liang_runs && window.SCREENING_DATA.liang_runs.length)
   ? {meta: window.SCREENING_DATA.liang_meta, runs: window.SCREENING_DATA.liang_runs, series: window.SCREENING_DATA.series}
   : null;
+const DATA_US_KONG = (window.SCREENING_DATA.us_runs && window.SCREENING_DATA.us_runs.length)
+  ? {meta: window.SCREENING_DATA.us_meta, runs: window.SCREENING_DATA.us_runs, series: window.SCREENING_DATA.us_series}
+  : null;
+const DATA_US_LIANG = (window.SCREENING_DATA.us_liang_runs && window.SCREENING_DATA.us_liang_runs.length)
+  ? {meta: window.SCREENING_DATA.us_liang_meta, runs: window.SCREENING_DATA.us_liang_runs, series: window.SCREENING_DATA.us_series}
+  : null;
+function curData(){
+  if(MKT==="us") return STRAT==="liang" ? DATA_US_LIANG : DATA_US_KONG;
+  return STRAT==="liang" ? DATA_LIANG : DATA_KONG;
+}
 if (!D) document.body.innerHTML = "<div class='wrap'><p style='padding:40px'>資料檔 screening_data.js 載入失敗。</p></div>";
 
 const CHECK_LABELS = {
@@ -170,7 +182,28 @@ const LIANG_LABELS = {
   "6_收盤<MA200x1.4":"6 收盤<MA200×1.4",
   "7_MA200連10日上升":"7 MA200連10升"
 };
-function CL(){ return STRAT==="liang" ? LIANG_LABELS : CHECK_LABELS; }
+const US_CHECK_LABELS = {
+  "n>=220":"1 樣本 n≥220","ma200_valid>=60":"樣本 MA200有效≥60天",
+  "1_跌深_maxDD>=30%":"1 跌深≥30%","2_打底_low60>low早期":"2 打底不破低",
+  "3_長期在下_連續20天":"3 長期在下連續20天",
+  "4a_近10日站上200T":"4a 近10日站上200T","4b_站上後連續>=3天在上":"4b 連續≥3天在上",
+  "4c_收盤仍在200T上":"4c 收盤仍在200T上",
+  "5a_收盤高200T_0-10%":"5a 高200T 0-10%","5b_收盤在MA20_-5%~+5%":"5b 在MA20 -5%~+5%",
+  "6_量縮_vol3<vol20":"6 量縮","7a_20日均量>=100萬股":"7a 均量≥100萬股","7b_收盤>=1美元":"7b 收盤≥1美元"
+};
+const US_LIANG_LABELS = {
+  "1_收盤>MA5":"1 收盤>MA5",
+  "2_收盤>MA20":"2 收盤>MA20",
+  "3_收盤>MA60":"3 收盤>MA60",
+  "4_20日最低收盤<20日最低MA20":"4 曾破MA20",
+  "5_成交量>100萬股":"5 量>100萬股",
+  "6_收盤<MA200x1.4":"6 收盤<MA200×1.4",
+  "7_MA200連10日上升":"7 MA200連10升"
+};
+function CL(){
+  if(MKT==="us") return STRAT==="liang" ? US_LIANG_LABELS : US_CHECK_LABELS;
+  return STRAT==="liang" ? LIANG_LABELS : CHECK_LABELS;
+}
 function evalLiang(s){
   const c=s.close,v=s.volume,n=c.length;
   const i=n-1;
@@ -183,40 +216,64 @@ function evalLiang(s){
   let up10=true; for(let k=1;k<ma200s.length;k++) if(!(ma200s[k]>ma200s[k-1])) up10=false;
   const close=c[i];
   const volLots=v[i]/1000;
+  const volShares=v[i];
+  const k5 = MKT==="us" ? "5_成交量>100萬股" : "5_成交張數>500";
   const checks={
     "1_收盤>MA5":close>ma5,
     "2_收盤>MA20":close>ma20,
     "3_收盤>MA60":close>ma60,
     "4_20日最低收盤<20日最低MA20":lo20<lo20ma,
-    "5_成交張數>500":volLots>500,
     "6_收盤<MA200x1.4":close<ma200*1.4,
     "7_MA200連10日上升":up10
   };
+  checks[k5] = MKT==="us" ? volShares>1000000 : volLots>500;
   return {checks,close,ma5,ma20,ma60,ma200,pct200:(close-ma200)/ma200*100,
-    lo20,lo20ma,volLots,ma200chg10:(ma200s[ma200s.length-1]/ma200s[0]-1)*100,
-    pct20:null,dd:null,volRatio:null,vol20lots:null,cross:null,streak:0,belowRun:0};
+    lo20,lo20ma,volLots,volShares,ma200chg10:(ma200s[ma200s.length-1]/ma200s[0]-1)*100,
+    pct20:null,dd:null,volRatio:null,vol20lots:null,vol20shares:null,cross:null,streak:0,belowRun:0};
 }
 function evalCurrent(s){ return STRAT==="liang" ? evalLiang(s) : evalLatest(s); }
 function watchGroupsLiang(ev){
   return Object.values(ev.checks).filter(Boolean).length;
 }
 function watchGroupsCur(ev){ return STRAT==="liang" ? watchGroupsLiang(ev) : watchGroups(ev); }
-function switchStrategy(key){
-  if(key==="liang" && !DATA_LIANG) return;
-  STRAT = key;
-  D = key==="liang" ? DATA_LIANG : DATA_KONG;
-  document.querySelectorAll(".stratBtn").forEach(b=>b.classList.toggle("on", b.dataset.s===key));
+function applyData(){
+  D = curData();
+  if(!D) return;
+  document.querySelectorAll("#mktBar .stratBtn").forEach(b=>b.classList.toggle("on", b.dataset.m===MKT));
+  document.querySelectorAll(".stratBar:not(#mktBar) .stratBtn").forEach(b=>b.classList.toggle("on", b.dataset.s===STRAT));
   document.getElementById("updateInfo").textContent =
     "資料更新至 " + D.meta.latest_date + " 收盤 · 產生時間 " + D.meta.generated_at + "（UTC）· 母體 " + D.meta.universe + " 檔，取到 " + D.meta.fetched + " 檔 · 快照保留最近 30 個交易日";
+  document.getElementById("autoUpdateLine").textContent =
+    MKT==="us" ? "自動更新：週一至週五 06:30" : "自動更新時間：週一至週五 16:15、18:00 · by cron-job.org";
   document.getElementById("condList").innerHTML = D.meta.conditions.map(c=>"<li>"+c+"</li>").join("");
-  document.getElementById("condSummary").textContent = "篩選條件（" + D.meta.conditions.length + " 條，日線，上市＋上櫃，全部都要過）";
+  document.getElementById("condSummary").textContent = "篩選條件（" + D.meta.conditions.length + " 條，日線，" + (MKT==="us" ? "全部美股普通股" : "上市＋上櫃") + "，全部都要過）";
   document.getElementById("condNote").textContent =
-    (key==="liang" ? "近榜觀察＝只差 1 條。" : "近榜觀察＝只差 1 個子項。") + "資料來源：Yahoo Finance 日線（還原價）。每天收盤後自動更新。";
+    (STRAT==="liang" ? (MKT==="us" ? "美股量縮測底不顯示近榜。" : "近榜觀察＝只差 1 條。") : "近榜觀察＝只差 1 個子項。") + "資料來源：Yahoo Finance 日線（還原價）。每天收盤後自動更新。";
+  const inp=document.getElementById("codeInput");
+  if(MKT==="us"){ inp.inputMode="text"; inp.maxLength=6; inp.placeholder="輸入美股代號，例如 AAPL"; }
+  else { inp.inputMode="numeric"; inp.maxLength=6; inp.placeholder="輸入代號，例如 2886"; }
+  document.getElementById("checkNote").textContent =
+    MKT==="us"
+      ? "只查得到資料檔裡有的美股：近 30 個交易日內曾經入選或近榜的股票才有 K 線資料。其他股票請看空間版。"
+      : "只查得到資料檔裡有的股票：近 30 個交易日內曾經入選或近榜的股票才有 K 線資料。其他股票請看空間版。";
+  document.getElementById("checkResult").innerHTML = "";
   renderNav();
   const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
   if(latest) renderRun(latest.date);
   renderWatchCount();
   showMain();
+}
+function switchStrategy(key){
+  const target = MKT==="us" ? (key==="liang" ? DATA_US_LIANG : DATA_US_KONG) : (key==="liang" ? DATA_LIANG : DATA_KONG);
+  if(!target) return;
+  STRAT = key;
+  applyData();
+}
+function switchMarket(key){
+  if(key==="us" && !DATA_US_KONG) return;
+  MKT = key;
+  if(STRAT==="liang" && !curData()) STRAT = "kong";
+  applyData();
 }
 
 const MA_LIST = [5,10,20,60,120,200];
@@ -251,6 +308,8 @@ function evalLatest(s){
   const dsc=streak>0?n-1-crossIdx:null;
   const ma200Now=m200[n-1];
   const pct200=(close-ma200Now)/ma200Now, pct20=(close-ma20)/ma20;
+  const k7a = MKT==="us" ? "7a_20日均量>=100萬股" : "7a_20日均量>=500張";
+  const k7b = MKT==="us" ? "7b_收盤>=1美元" : "7b_收盤>=10元";
   const checks={
     "n>=220":n>=220,"ma200_valid>=60":(n-v0)>=60,
     "1_跌深_maxDD>=30%":maxdd>=0.30,"2_打底_low60>low早期":low60>lowEarly,
@@ -259,11 +318,12 @@ function evalLatest(s){
     "4b_站上後連續>=3天在上":streak>=3,"4c_收盤仍在200T上":close>=ma200Now,
     "5a_收盤高200T_0-10%":pct200>=0&&pct200<=0.10,
     "5b_收盤在MA20_-5%~+5%":pct20>=-0.05&&pct20<=0.05,
-    "6_量縮_vol3<vol20":vol3<vol20,
-    "7a_20日均量>=500張":vol20>=500000,"7b_收盤>=10元":close>=10
+    "6_量縮_vol3<vol20":vol3<vol20
   };
+  checks[k7a] = MKT==="us" ? vol20>=1000000 : vol20>=500000;
+  checks[k7b] = MKT==="us" ? close>=1 : close>=10;
   return {checks,close,ma20,ma200:ma200Now,pct200:pct200*100,pct20:pct20*100,
-    dd:maxdd*100,volRatio:vol20?vol3/vol20:0,vol20lots:vol20/1000,cross:crossDate,streak,belowRun:best};
+    dd:maxdd*100,volRatio:vol20?vol3/vol20:0,vol20lots:vol20/1000,vol20shares:vol20,cross:crossDate,streak,belowRun:best};
 }
 
 /* ---- K 線圖 ---- */
@@ -413,7 +473,10 @@ function createChart(canvas, code, uptoDate){
     const i=st.sel, prev=i>0?s.close[i-1]:s.open[i];
     const chg=(s.close[i]/prev-1)*100;
     const mas=MA_LIST.map(n=>`MA${n} ${fmt(st.mas[n][i])}`).join("  ");
-    readoutEl.innerHTML = `<b>${s.dates[i]}</b> 開 ${fmt(s.open[i])} 高 ${fmt(s.high[i])} 低 ${fmt(s.low[i])} 收 <b>${fmt(s.close[i])}</b> <span style="color:${chg>=0?BULL:BEAR}">${sgn(chg)}%</span> 量 ${Math.round(s.volume[i]/1000).toLocaleString()}張<br>${mas}`;
+    const volTxt = MKT==="us"
+      ? `量 ${Math.round(s.volume[i]).toLocaleString()}股`
+      : `量 ${Math.round(s.volume[i]/1000).toLocaleString()}張`;
+    readoutEl.innerHTML = `<b>${s.dates[i]}</b> 開 ${fmt(s.open[i])} 高 ${fmt(s.high[i])} 低 ${fmt(s.low[i])} 收 <b>${MKT==="us" ? "$"+fmt(s.close[i]) : fmt(s.close[i])}</b> <span style="color:${chg>=0?BULL:BEAR}">${sgn(chg)}%</span> ${volTxt}<br>${mas}`;
   }
   function zoom(factor, anchorIdx){
     const N2=N;
@@ -531,6 +594,9 @@ function updateLine(code, kind){
 
 function statsHTML(rec){
   if(STRAT==="liang"){
+    const volCell = MKT==="us"
+      ? `<div class="stat"><div class="k">當日成交量</div><div class="v">${(rec.volShares ?? 0).toLocaleString()} 股</div></div>`
+      : `<div class="stat"><div class="k">當日成交量</div><div class="v">${rec.volLots.toLocaleString()} 張</div></div>`;
     return `<div class="stats">
       <div class="stat"><div class="k">MA5</div><div class="v">${fmt(rec.ma5)}</div></div>
       <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
@@ -538,17 +604,20 @@ function statsHTML(rec){
       <div class="stat"><div class="k">MA200</div><div class="v">${fmt(rec.ma200)}</div></div>
       <div class="stat"><div class="k">20日最低收盤</div><div class="v">${fmt(rec.lo20)}</div></div>
       <div class="stat"><div class="k">20日最低MA20</div><div class="v">${fmt(rec.lo20ma)}</div></div>
-      <div class="stat"><div class="k">當日成交量</div><div class="v">${rec.volLots.toLocaleString()} 張</div></div>
+      ${volCell}
       <div class="stat"><div class="k">MA200 10日升幅</div><div class="v ${rec.ma200chg10>=0?'up':'dn'}">${sgn(rec.ma200chg10)}%</div></div>
     </div>`;
   }
+  const vol20Cell = MKT==="us"
+    ? `<div class="stat"><div class="k">20日均量</div><div class="v">${(rec.vol20shares ?? 0).toLocaleString()} 股</div></div>`
+    : `<div class="stat"><div class="k">20日均量</div><div class="v">${rec.vol20lots.toLocaleString()} 張</div></div>`;
   return `    <div class="stats">
       <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
       <div class="stat"><div class="k">收盤高於 MA20</div><div class="v ${rec.pct20>=0?'up':'dn'}">${sgn(rec.pct20)}%</div></div>
       <div class="stat"><div class="k">站上 200T</div><div class="v">${rec.cross? md(rec.cross)+" · "+rec.streak+"天" : "--"}</div></div>
       <div class="stat"><div class="k">最大回檔</div><div class="v">${fmt(rec.dd)}%</div></div>
       <div class="stat"><div class="k">量比 3日/20日</div><div class="v">${fmt(rec.volRatio)}</div></div>
-      <div class="stat"><div class="k">20日均量</div><div class="v">${rec.vol20lots.toLocaleString()} 張</div></div>
+      ${vol20Cell}
       <div class="stat"><div class="k">200T</div><div class="v">${fmt(rec.ma200)}</div></div>
       <div class="stat"><div class="k">長期在下最長</div><div class="v">${rec.belowRun} 天</div></div>
     </div>`;
@@ -566,7 +635,7 @@ function cardHTML(rec, kind, runDate){
     <div class="chead">
       <div><div class="cname"><span class="code">${rec.code}</span>${rec.name} ${badge} <span class="badge mkt">${rec.market}</span></div>
       <div class="csub">${rec.ind||""} · ${runDate} 快照</div></div>
-      <div class="cprice"><div class="p">${fmt(rec.close)}</div><div class="d">${STRAT==="liang" ? "高於 MA200 "+sgn(rec.pct200)+"%" : "高 200T "+sgn(rec.pct200)+"%"}</div><button class="followBtn ${isWatched(rec.code)?"on":""}" data-code="${rec.code}">${isWatched(rec.code)?"★ 已關注":"☆ 關注"}</button></div>
+      <div class="cprice"><div class="p">${MKT==="us" ? "$"+fmt(rec.close) : fmt(rec.close)}</div><div class="d">${STRAT==="liang" ? "高於 MA200 "+sgn(rec.pct200)+"%" : "高 200T "+sgn(rec.pct200)+"%"}</div><button class="followBtn ${isWatched(rec.code)?"on":""}" data-code="${rec.code}">${isWatched(rec.code)?"★ 已關注":"☆ 關注"}</button></div>
     </div>
     ${statsHTML(rec)}
     ${failed}
@@ -611,29 +680,41 @@ function renderRun(date){
   const run=D.runs.find(r=>r.date===date);
   document.querySelectorAll(".dbtn").forEach(b=>b.classList.toggle("on", b.dataset.date===date));
   const pl=document.getElementById("passList"), nl=document.getElementById("nearList");
+  const nearH2=document.getElementById("nearH2");
+  const hideNear = MKT==="us" && STRAT==="liang";
+  nearH2.style.display = hideNear ? "none" : "";
+  nl.style.display = hideNear ? "none" : "";
   charts.length=0;
   if(!run){ pl.innerHTML=`<div class="empty">該日沒有快照</div>`; nl.innerHTML=""; return; }
   document.getElementById("passCnt").textContent=`共 ${run.passed.length} 檔`;
   document.getElementById("nearCnt").textContent=`共 ${run.near_miss.length} 檔`;
   pl.innerHTML = run.passed.length? run.passed.map(r=>cardHTML(r,"pick",date)).join("") : `<div class="empty">當日沒有通過的股票</div>`;
-  nl.innerHTML = run.near_miss.length? run.near_miss.map(r=>cardHTML(r,"near",date)).join("") : `<div class="empty">當日沒有近榜的股票</div>`;
+  nl.innerHTML = hideNear ? "" : (run.near_miss.length? run.near_miss.map(r=>cardHTML(r,"near",date)).join("") : `<div class="empty">當日沒有近榜的股票</div>`);
   pl.querySelectorAll(".card").forEach(wireCard);
-  nl.querySelectorAll(".card").forEach(wireCard);
+  if(!hideNear) nl.querySelectorAll(".card").forEach(wireCard);
   wireFollow(pl); wireFollow(nl);
 }
 function renderNav(){
   const nav=document.getElementById("dateNav");
   const sorted=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date));
-  nav.innerHTML=sorted.map(r=>`<button class="dbtn" data-date="${r.date}">${r.date.slice(5).replace("-","/")} <small>入${r.passed.length} 近${r.near_miss.length}</small></button>`).join("");
+  const hideNear = MKT==="us" && STRAT==="liang";
+  nav.innerHTML=sorted.map(r=>`<button class="dbtn" data-date="${r.date}">${r.date.slice(5).replace("-","/")} <small>入${r.passed.length}${hideNear ? "" : " 近"+r.near_miss.length}</small></button>`).join("");
   nav.querySelectorAll(".dbtn").forEach(b=>b.addEventListener("click", ()=>renderRun(b.dataset.date)));
 }
 
 /* ---- 查一檔 ---- */
 function doCheck(){
-  const code=document.getElementById("codeInput").value.trim().replace(/\D/g,"").padStart(4,"0");
+  const raw=document.getElementById("codeInput").value.trim().toUpperCase();
   const box=document.getElementById("checkResult");
   charts.length=0;
-  if(!/^\d{4}$/.test(code)){ box.innerHTML=`<div class="empty">請輸入 4 位數代號</div>`; return; }
+  let code;
+  if(MKT==="us"){
+    code=raw.replace(/\./g,"-").replace(/[^A-Z0-9-]/g,"");
+    if(!/^[A-Z][A-Z0-9-]{0,5}$/.test(code)){ box.innerHTML=`<div class="empty">請輸入美股代號，例如 AAPL</div>`; return; }
+  } else {
+    code=raw.replace(/\D/g,"").padStart(4,"0");
+    if(!/^\d{4}$/.test(code)){ box.innerHTML=`<div class="empty">請輸入 4 位數代號</div>`; return; }
+  }
   const s=D.series[code];
   if(!s){ box.innerHTML=`<div class="empty">${code} 不在資料檔裡（只收近 30 個交易日內曾入選或近榜的股票）</div>`; return; }
   const ev=evalCurrent(s);
@@ -642,8 +723,8 @@ function doCheck(){
   const list=Object.keys(CL()).filter(k=>k in ev.checks).map(k=>
     `<div><span class="${ev.checks[k]?'ok':'no'}">${ev.checks[k]?'✓':'✗'}</span> ${CL()[k]}${k==='4a'?'（站上 '+ (ev.cross?md(ev.cross):'--') +'，'+ev.streak+'天）':''}${k==='5a'?'（'+sgn(ev.pct200)+'%）':''}${k==='5b'?'（'+sgn(ev.pct20)+'%）':''}</div>`).join("");
   const rec={code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
-    pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
+    pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, vol20shares:ev.vol20shares, ma200:ev.ma200,
+    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, volShares:ev.volShares, ma200chg10:ev.ma200chg10, failed};
   box.innerHTML=`<div style="margin:12px 0 4px;font-weight:900">最新交易日 ${s.dates[s.dates.length-1]}：<span style="color:${passed?BEAR:BULL}">${passed?"7 條全過":"未通過（差 "+failed.length+" 項）"}</span></div>
     <div class="checklist">${list}</div>` + cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   const card=box.querySelector(".card");
@@ -653,8 +734,8 @@ function doCheck(){
 }
 
 /* ---- 關注清單 ---- */
-const WL_KEYS = {kong:"kongzhuan-watchlist", liang:"liangsuo-watchlist"};
-function wlKey(){ return WL_KEYS[STRAT] || WL_KEYS.kong; }
+const WL_KEYS = {tw_kong:"kongzhuan-watchlist", tw_liang:"liangsuo-watchlist", us_kong:"us-kong-watchlist", us_liang:"us-liang-watchlist"};
+function wlKey(){ return WL_KEYS[MKT+"_"+STRAT] || WL_KEYS.tw_kong; }
 let WL_MEM = {};
 function loadWL(){
   const k = wlKey();
@@ -683,6 +764,8 @@ function toggleWatch(code){
 function latestRun(){ return [...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0]; }
 function watchGroups(ev){
   const c = ev.checks;
+  const k7a = MKT==="us" ? "7a_20日均量>=100萬股" : "7a_20日均量>=500張";
+  const k7b = MKT==="us" ? "7b_收盤>=1美元" : "7b_收盤>=10元";
   const g = [
     !!c["1_跌深_maxDD>=30%"],
     !!c["2_打底_low60>low早期"],
@@ -690,7 +773,7 @@ function watchGroups(ev){
     !!(c["4a_近10日站上200T"] && c["4b_站上後連續>=3天在上"] && c["4c_收盤仍在200T上"]),
     !!(c["5a_收盤高200T_0-10%"] && c["5b_收盤在MA20_-5%~+5%"]),
     !!c["6_量縮_vol3<vol20"],
-    !!(c["7a_20日均量>=500張"] && c["7b_收盤>=10元"])
+    !!(c[k7a] && c[k7b])
   ];
   return g.filter(Boolean).length;
 }
@@ -720,8 +803,8 @@ function watchCardHTML(code, run){
     const passed = Object.values(ev.checks).every(Boolean);
     const failed = Object.keys(ev.checks).filter(k=>!ev.checks[k]);
     const rec = {code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
-      pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
+      pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, vol20shares:ev.vol20shares, ma200:ev.ma200,
+      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, volShares:ev.volShares, ma200chg10:ev.ma200chg10, failed};
     status = '<b>已出榜</b> · 7 條過 ' + watchGroupsCur(ev) + ' 條';
     html = cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   }
@@ -771,8 +854,10 @@ document.getElementById("footer").textContent =
 renderNav();
 const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
 if(latest) renderRun(latest.date);
-document.querySelectorAll(".stratBtn").forEach(b=>b.addEventListener("click", ()=>switchStrategy(b.dataset.s)));
-if(!DATA_LIANG){ const lb=document.querySelector('.stratBtn[data-s="liang"]'); if(lb) lb.style.display="none"; }
+document.querySelectorAll("#mktBar .stratBtn").forEach(b=>b.addEventListener("click", ()=>switchMarket(b.dataset.m)));
+document.querySelectorAll(".stratBar:not(#mktBar) .stratBtn").forEach(b=>b.addEventListener("click", ()=>switchStrategy(b.dataset.s)));
+if(!DATA_LIANG){ const lb=document.querySelector('.stratBar:not(#mktBar) .stratBtn[data-s="liang"]'); if(lb) lb.style.display="none"; }
+if(!DATA_US_KONG){ const ub=document.querySelector('#mktBar .stratBtn[data-m="us"]'); if(ub) ub.style.display="none"; }
 renderWatchCount();
 document.getElementById("watchBtn").addEventListener("click", showWatch);
 document.getElementById("backBtn").addEventListener("click", showMain);

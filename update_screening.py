@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""台股「我的自選股」選股 HTML 自動更新版：每日篩選腳本。
+"""台股＋美股「我的自選股」選股 HTML 自動更新版：每日篩選腳本。
 
-兩個策略（日線，上市+上櫃），每天收盤後一起跑：
+台股兩個策略（日線，上市+上櫃），每天收盤後一起跑：
   A. 空轉多拉回（7 條，見 CONDITIONS）：近榜＝只差 1 個子項（13 個檢查子項中恰好 1 個未過）。
   B. 量縮測底（7 條，見 LIANG_CONDITIONS）：近榜＝只差 1 條。
      1. 收盤 > MA5
@@ -12,6 +12,20 @@
      6. 收盤 < MA200 × 1.4
      7. MA200 連續 10 日上升
      樣本門檻：截取到基準日時至少 210 個交易日（否則無法算 MA200 連 10 日上升，跳過）。
+
+美股兩個策略（日線，全部美股普通股），邏輯與台股相同，只換門檻：
+  A. 空轉多拉回：7a 20 日均量 ≥100 萬股、7b 收盤 ≥1 美元；近榜＝13 個子項恰好 1 個未過。
+  B. 量縮測底：第 3 條收盤 > MA60、第 5 條當日成交量 >100 萬股；近榜不顯示（不收集、不寫檔）。
+  美股清單：每次執行即時抓 NASDAQ Trader（nasdaqlisted + otherlisted），普通股過濾；
+  抓不到時退回 us_stocks.json 快取。美股最新交易日以美東收盤判斷（未收盤時退回前一日）。
+  美股失敗不影響台股（保留舊美股資料繼續寫檔）。
+
+產出：screening_data.js（window.SCREENING_DATA = {...}），給 index.html 讀取。
+  台股：meta / runs / liang_runs / liang_meta / series（格式不變）。
+  美股：us_meta / us_runs / us_liang_runs / us_liang_meta / us_series（同格式，併同一檔，
+  因為 Actions workflow 只 git add screening_data.js，不另開檔案）。
+  兩市場各自判斷新交易日、各自更新，沒新資料的那邊保留原快照，不清空。
+  美股邏輯版本 US_LOGIC_VERSION = "adj60"，版本不同時舊的 us_* 整窗重算。
 注意：第 6 條「MA20 走平」已於 2026/12/17 取消，不在空轉多條件裡。
 注意：Yahoo 偶爾在收盤後數小時仍回傳當日收盤 null（2026/12/18 即如此，12/18 21:44
 Actions 跑時有收盤，之後又變 null）。fetch() 會跳過收盤為 null 的那一列，因此若當日
@@ -45,6 +59,7 @@ import requests
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_NAME = "screening_data.js"
 LOGIC_VERSION = "adj60"  # 邏輯版本：還原價＋量縮測底 MA60。版本不同時，每日模式會忽略舊檔、整窗重算（避免新舊邏輯混用）。
+US_LOGIC_VERSION = "adj60"  # 美股邏輯版本：還原價＋量縮測底 MA60。版本不同時，舊的 us_* 全部捨棄、整窗重算。
 P1 = int(datetime.datetime(2025, 1, 2, tzinfo=datetime.timezone.utc).timestamp())
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 MAX_WORKERS = 20
@@ -102,6 +117,179 @@ LIANG_LABELS = {
 
 # 單一日期要有這麼多檔含該日資料，才認定該日收盤已公布、可寫快照
 MIN_DATE_COVERAGE = 1000
+
+# ---------- 美股 ----------
+
+# 美股版門檻（使用者 2026/12/23 定；與 us-stocks/us_screening.py 一致）
+US_VOL20_MIN_SHARES = 1_000_000   # 空轉多 7a：20 日均量 ≥100 萬股/天
+US_CLOSE_MIN_USD = 1.0            # 空轉多 7b：收盤 ≥1 美元
+US_LIANG_VOL_MIN_SHARES = 1_000_000  # 量縮測底 5：當日成交量 >100 萬股
+US_MIN_DATE_COVERAGE = 3000       # 美股單一日期要有這麼多檔含該日資料，才認定該日收盤已公布
+US_KEEP_RUNS = 30
+US_LIST_URLS = [
+    "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt",
+    "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt",
+]
+
+US_CONDITIONS = [
+    "1 跌深：最近 250 個交易日最大回檔 ≥30%",
+    "2 打底：近 60 日最低價高於最近 250 日內最低價（近 60 日沒再破低）",
+    "3 長期在下：過去一年內曾連續 20 天以上收在 200T 之下",
+    "4 剛突破 200T：近 10 個交易日內站上、站上後至少連續 3 天收在 200T 之上、現在收盤仍在 200T 之上",
+    "5 貼著 200T 拉回：收盤高於 200T 0–10%，收盤在 MA20 的 -5% 至 +5% 之間",
+    "6 量縮：近 3 日均量 ＜ 20 日均量",
+    "7 流動性：20 日均量 ≥100 萬股、收盤 ≥1 美元",
+]
+
+US_CHECK_LABELS = {
+    "n>=220": "樣本 n>=220",
+    "ma200_valid>=60": "樣本 MA200有效>=60天",
+    "1_跌深_maxDD>=30%": "1 跌深>=30%",
+    "2_打底_low60>low早期": "2 打底不破低",
+    "3_長期在下_連續20天": "3 長期在下連續20天",
+    "4a_近10日站上200T": "4a 近10日站上200T",
+    "4b_站上後連續>=3天在上": "4b 連續>=3天在上",
+    "4c_收盤仍在200T上": "4c 收盤仍在200T上",
+    "5a_收盤高200T_0-10%": "5a 高200T 0-10%",
+    "5b_收盤在MA20_-5%~+5%": "5b 在MA20 -5%~+5%",
+    "6_量縮_vol3<vol20": "6 量縮",
+    "7a_20日均量>=100萬股": "7a 均量>=100萬股",
+    "7b_收盤>=1美元": "7b 收盤>=1美元",
+}
+
+US_LIANG_CONDITIONS = [
+    "1. 收盤價 > 5 日收盤價平均",
+    "2. 收盤價 > 20 日收盤價平均",
+    "3. 收盤價 > 60 日收盤價平均",
+    "4. 20 日最小收盤價 < 20 日最小 20 日收盤價平均（曾跌破均線測底）",
+    "5. 當日成交量 > 100 萬股",
+    "6. 收盤價 < 200 日收盤價平均 × 1.4",
+    "7. 200 日收盤價平均連續 10 日上升",
+]
+
+US_LIANG_LABELS = {
+    "1_收盤>MA5": "1 收盤>MA5",
+    "2_收盤>MA20": "2 收盤>MA20",
+    "3_收盤>MA60": "3 收盤>MA60",
+    "4_20日最低收盤<20日最低MA20": "4 曾破MA20",
+    "5_成交量>100萬股": "5 量>100萬股",
+    "6_收盤<MA200x1.4": "6 收盤<MA200×1.4",
+    "7_MA200連10日上升": "7 MA200連10升",
+}
+
+# 美股普通股過濾（與 us-stocks/build_us_list.py 同邏輯）
+_US_BAD_NAME = re.compile(
+    r"preferred|preference|depositary|depository|\badr\b|\bads\b|warrant|"
+    r"\brights?\b|\bunits?\b|notes?|debenture|cumulative|"
+    r"\betf\b|\betn\b|perpetual",
+    re.IGNORECASE,
+)
+
+
+def _us_clean_symbol(sym):
+    sym = sym.strip()
+    if not sym or "$" in sym:
+        return None
+    return sym.replace("/", "-").replace(".", "-")
+
+
+def _us_parse_nasdaq_text(text):
+    out = []
+    for line in text.splitlines()[1:]:
+        if not line.strip() or line.startswith("File Creation Time"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 8:
+            continue
+        sym, name, _mcat, test, _fin, _lot, etf, nextsh = [p.strip() for p in parts[:8]]
+        if test == "Y" or etf == "Y" or nextsh == "Y":
+            continue
+        if _US_BAD_NAME.search(name) or "%" in name:
+            continue
+        ys = _us_clean_symbol(sym)
+        if not ys:
+            continue
+        out.append({"code": ys, "name": name, "market": "NASDAQ",
+                    "industry": "", "symbol": ys})
+    return out
+
+
+def _us_parse_other_text(text):
+    out = []
+    for line in text.splitlines()[1:]:
+        if not line.strip() or line.startswith("File Creation Time"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 8:
+            continue
+        sym, name, exch, _cqs, etf, _lot, test, _nsym = [p.strip() for p in parts[:8]]
+        if exch not in ("N", "A"):
+            continue
+        if test == "Y" or etf == "Y":
+            continue
+        if _US_BAD_NAME.search(name) or "%" in name:
+            continue
+        ys = _us_clean_symbol(sym)
+        if not ys:
+            continue
+        out.append({"code": ys, "name": name,
+                    "market": "NYSE" if exch == "N" else "AMEX",
+                    "industry": "", "symbol": ys})
+    return out
+
+
+def load_us_stocks():
+    """即時抓 NASDAQ Trader 清單（nasdaqlisted + otherlisted），普通股過濾；
+    抓不到時退回 repo 內附的 us_stocks.json 快取。"""
+    try:
+        texts = []
+        for url in US_LIST_URLS:
+            r = requests.get(url, headers=HEADERS, timeout=30)
+            r.raise_for_status()
+            texts.append(r.text)
+        stocks = _us_parse_nasdaq_text(texts[0]) + _us_parse_other_text(texts[1])
+        seen, uniq = set(), []
+        for s in stocks:
+            if s["symbol"] in seen:
+                continue
+            seen.add(s["symbol"])
+            uniq.append(s)
+        if len(uniq) < 3000:
+            raise RuntimeError(f"即時清單只有 {len(uniq)} 檔，太少")
+        log(f"美股清單：NASDAQ Trader 即時 {len(uniq)} 檔")
+        return uniq
+    except Exception as e:
+        log(f"美股即時清單抓不到（{e}），改用 us_stocks.json 快取")
+    js = os.path.join(BASE_DIR, "us_stocks.json")
+    with open(js, encoding="utf-8") as f:
+        bundle = json.load(f)
+    stocks = [{"code": s["symbol"], "name": s["name"], "market": s["exchange"],
+               "industry": "", "symbol": s["symbol"]} for s in bundle["stocks"]]
+    log(f"美股清單：us_stocks.json 快取 {len(stocks)} 檔（{bundle['meta']['retrieved_date']} 取得）")
+    return stocks
+
+
+def pick_us_screening_date(data):
+    """美股最新完整交易日。取資料當下若美東未收盤（16:00 前）且最多檔的
+    最後一日是今天（美東），則退回前一個交易日。"""
+    last_counts = {}
+    for _s, d in data.values():
+        last_counts[d["dates"][-1]] = last_counts.get(d["dates"][-1], 0) + 1
+    latest = max(last_counts, key=lambda k: last_counts[k])
+    et_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-5)))
+    today_et = et_now.strftime("%Y-%m-%d")
+    if latest == today_et and et_now.hour < 16:
+        prev_counts = {}
+        for _s, d in data.values():
+            ds = [x for x in d["dates"] if x < today_et]
+            if ds:
+                prev_counts[ds[-1]] = prev_counts.get(ds[-1], 0) + 1
+        prev = max(prev_counts, key=lambda k: prev_counts[k]) if prev_counts else latest
+        log(f"美股取資料時美東 {et_now.strftime('%H:%M')} 未收盤，{latest} 為盤中未完成日，"
+            f"改用前一個交易日 {prev}（{prev_counts.get(prev, 0)} 檔）")
+        return prev
+    log(f"美股最新交易日：{latest}（{last_counts[latest]} 檔）")
+    return latest
 
 
 def log(*a):
@@ -258,7 +446,9 @@ def truncate(d, target_date):
     return {k: v[:idx + 1] for k, v in d.items()}
 
 
-def evaluate(stock, d):
+def evaluate(stock, d, us=False):
+    """空轉多拉回 7 條。us=True 時用美股門檻（20 日均量 ≥100 萬股、收盤 ≥1 美元），
+    rec 的量欄位為 vol20shares（股）；台股為 vol20lots（張）。"""
     c, h, l, v, dates = d["close"], d["high"], d["low"], d["volume"], d["dates"]
     n = len(c)
     close = c[-1]
@@ -304,8 +494,10 @@ def evaluate(stock, d):
         "5a_收盤高200T_0-10%": 0 <= pct_above_ma200 <= 0.10,
         "5b_收盤在MA20_-5%~+5%": -0.05 <= pct_above_ma20 <= 0.05,
         "6_量縮_vol3<vol20": vol3 < vol20,
-        "7a_20日均量>=500張": vol20 >= 500_000,
-        "7b_收盤>=10元": close >= 10,
+        ("7a_20日均量>=100萬股" if us else "7a_20日均量>=500張"):
+            vol20 >= (US_VOL20_MIN_SHARES if us else 500_000),
+        ("7b_收盤>=1美元" if us else "7b_收盤>=10元"):
+            close >= (US_CLOSE_MIN_USD if us else 10),
     }
     passed = all(checks.values())
     rec = {
@@ -317,7 +509,6 @@ def evaluate(stock, d):
         "dd": round(maxdd * 100, 2),
         "low60": round(low60, 2),
         "volRatio": round(vol_ratio, 2),
-        "vol20lots": round(vol20 / 1000, 1),
         "ma200": round(ma200_now, 2),
         "pct200": round(pct_above_ma200 * 100, 2),
         "cross": cross_date,
@@ -325,12 +516,18 @@ def evaluate(stock, d):
         "belowRun": best_below_run,
         "failed": [k for k, ok in checks.items() if not ok],
     }
+    if us:
+        rec["vol20shares"] = round(vol20)
+    else:
+        rec["vol20lots"] = round(vol20 / 1000, 1)
     return rec, passed
 
 
-def evaluate_liang(stock, d):
+def evaluate_liang(stock, d, us=False):
     """量縮測底 7 條（d 已截取到基準日）。樣本不足 210 日回傳 (None, False) 跳過。
-    與 preview/build_preview_v3.py 的 eval_liang 同邏輯（key 與欄位一致）。"""
+    與 preview/build_preview_v3.py 的 eval_liang 同邏輯（key 與欄位一致）。
+    us=True 時：第 5 條為當日成交量 >100 萬股，rec 的量欄位為 volShares（股）；
+    台股為成交張數 >500 張，rec 的量欄位為 volLots（張）。第 3 條兩市場皆為 MA60。"""
     c, v = d["close"], d["volume"]
     n = len(c)
     if n < 210:
@@ -345,14 +542,15 @@ def evaluate_liang(stock, d):
     lo20ma = min(ma20s)
     ma200s = [sum(c[j - 199:j + 1]) / 200 for j in range(n - 11, n)]
     up10 = all(ma200s[k] > ma200s[k - 1] for k in range(1, len(ma200s)))
-    vol_lots = v[-1] / 1000
+    vol_shares = v[-1]
 
     checks = {
         "1_收盤>MA5": close > ma5,
         "2_收盤>MA20": close > ma20,
         "3_收盤>MA60": close > ma60,
         "4_20日最低收盤<20日最低MA20": lo20 < lo20ma,
-        "5_成交張數>500": vol_lots > 500,
+        ("5_成交量>100萬股" if us else "5_成交張數>500"):
+            vol_shares > (US_LIANG_VOL_MIN_SHARES if us else 500_000),
         "6_收盤<MA200x1.4": close < ma200 * 1.4,
         "7_MA200連10日上升": up10,
     }
@@ -364,10 +562,13 @@ def evaluate_liang(stock, d):
         "ma200": round(ma200, 2),
         "pct200": round((close - ma200) / ma200 * 100, 2),
         "lo20": round(lo20, 2), "lo20ma": round(lo20ma, 2),
-        "volLots": round(vol_lots),
         "ma200chg10": round((ma200s[-1] / ma200s[0] - 1) * 100, 2),
         "failed": [k for k, ok in checks.items() if not ok],
     }
+    if us:
+        rec["volShares"] = vol_shares
+    else:
+        rec["volLots"] = round(vol_shares / 1000)
     return rec, passed
 
 
@@ -398,14 +599,18 @@ def date_coverage(data, target):
     return sum(1 for _s, d in data.values() if target in d["dates"])
 
 
-def evaluate_dates(data, dates):
+def evaluate_dates(data, dates, us=False, min_coverage=None):
     """對每個基準日算通過＋近榜。回傳 {date: {passed, near_miss}}。
-    覆蓋率不足的日期不寫快照（Yahoo 當日收盤尚未公布時避免寫出空快照）。"""
+    覆蓋率不足的日期不寫快照（Yahoo 當日收盤尚未公布時避免寫出空快照）。
+    us=True 時用美股門檻與覆蓋率門檻。"""
+    if min_coverage is None:
+        min_coverage = US_MIN_DATE_COVERAGE if us else MIN_DATE_COVERAGE
+    tag = "美股空轉多" if us else "空轉多"
     out = {}
     for target in dates:
         cov = date_coverage(data, target)
-        if cov < MIN_DATE_COVERAGE:
-            log(f"{target}：覆蓋率只有 {cov} 檔（<{MIN_DATE_COVERAGE}），"
+        if cov < min_coverage:
+            log(f"{target}：{tag}覆蓋率只有 {cov} 檔（<{min_coverage}），"
                 f"當日收盤尚未公布，跳過不寫快照")
             continue
         passed, near_miss = [], []
@@ -414,7 +619,7 @@ def evaluate_dates(data, dates):
             if target not in d["dates"]:
                 skipped += 1
                 continue
-            rec, ok = evaluate(s, truncate(d, target))
+            rec, ok = evaluate(s, truncate(d, target), us=us)
             if ok:
                 passed.append(rec)
             elif len(rec["failed"]) == 1:
@@ -423,19 +628,23 @@ def evaluate_dates(data, dates):
         near_miss.sort(key=lambda r: r["code"])
         out[target] = {"date": target, "passed": passed, "near_miss": near_miss,
                        "skipped": skipped}
-        log(f"{target}：空轉多通過 {len(passed)} 檔 "
+        log(f"{target}：{tag}通過 {len(passed)} 檔 "
             f"（{', '.join(r['code'] for r in passed) or '無'}），"
             f"近榜 {len(near_miss)} 檔，跳過無該日 {skipped} 檔")
     return out
 
 
-def evaluate_dates_liang(data, dates):
-    """量縮測底：對每個基準日算通過＋近榜（近榜＝恰好 1 條未過）。"""
+def evaluate_dates_liang(data, dates, us=False, min_coverage=None, collect_near=True):
+    """量縮測底：對每個基準日算通過＋近榜（近榜＝恰好 1 條未過）。
+    美股不顯示近榜（collect_near=False 時 near_miss 一律為空，不佔檔案空間）。"""
+    if min_coverage is None:
+        min_coverage = US_MIN_DATE_COVERAGE if us else MIN_DATE_COVERAGE
+    tag = "美股量縮測底" if us else "量縮測底"
     out = {}
     for target in dates:
         cov = date_coverage(data, target)
-        if cov < MIN_DATE_COVERAGE:
-            log(f"{target}：量縮測底覆蓋率只有 {cov} 檔（<{MIN_DATE_COVERAGE}），"
+        if cov < min_coverage:
+            log(f"{target}：{tag}覆蓋率只有 {cov} 檔（<{min_coverage}），"
                 f"當日收盤尚未公布，跳過不寫快照")
             continue
         passed, near_miss = [], []
@@ -444,19 +653,19 @@ def evaluate_dates_liang(data, dates):
             if target not in d["dates"]:
                 skipped += 1
                 continue
-            rec, ok = evaluate_liang(s, truncate(d, target))
+            rec, ok = evaluate_liang(s, truncate(d, target), us=us)
             if rec is None:
                 skipped += 1
                 continue
             if ok:
                 passed.append(rec)
-            elif len(rec["failed"]) == 1:
+            elif collect_near and len(rec["failed"]) == 1:
                 near_miss.append(rec)
         passed.sort(key=lambda r: r["code"])
         near_miss.sort(key=lambda r: r["code"])
         out[target] = {"date": target, "passed": passed, "near_miss": near_miss,
                        "skipped": skipped}
-        log(f"{target}：量縮測底通過 {len(passed)} 檔 "
+        log(f"{target}：{tag}通過 {len(passed)} 檔 "
             f"（{', '.join(r['code'] for r in passed) or '無'}），"
             f"近榜 {len(near_miss)} 檔，跳過無該日／樣本不足 {skipped} 檔")
     return out
@@ -542,6 +751,94 @@ def build_liang_meta(generated_at, liang_list, universe, fetched, kong_latest):
     }
 
 
+def build_us_liang_meta(generated_at, liang_list, universe, fetched, kong_latest):
+    liang_latest = liang_list[-1]["date"] if liang_list else None
+    note = "量縮測底：美股不顯示近榜。查一檔僅限資料檔內有 K 線的美股（30 天內曾入選或近榜）"
+    if liang_latest and kong_latest and liang_latest < kong_latest:
+        note += f"；{kong_latest} 收盤 Yahoo 尚未提供，量縮測底暫停留在 {liang_latest}"
+    return {
+        "generated_at": generated_at,
+        "latest_date": liang_latest,
+        "universe": universe,
+        "fetched": fetched,
+        "conditions": US_LIANG_CONDITIONS,
+        "source": "Yahoo Finance chart API v8，interval=1d（還原價）",
+        "note": note,
+    }
+
+
+def update_us(existing, p2):
+    """美股每日更新（每日模式才呼叫）。回傳
+    (changed, us_run_list, us_liang_list, us_series, us_meta, us_liang_meta)。
+    失敗時拋例外，由呼叫端捕捉、保留舊美股資料（台股不受影響）。"""
+    us_stocks = load_us_stocks()
+    us_data, us_errors = fetch_all(us_stocks, p2)
+    if len(us_data) < 3000:
+        raise RuntimeError(f"美股取到資料只有 {len(us_data)} 檔，太少（可能 Yahoo 被擋）")
+    us_latest = pick_us_screening_date(us_data)
+
+    old_us_runs = existing.get("us_runs", []) if existing else []
+    old_us_liang = existing.get("us_liang_runs", []) if existing else []
+    old_us_series = existing.get("us_series", {}) if existing else []
+    old_us_meta = existing.get("us_meta") if existing else None
+    old_us_liang_meta = existing.get("us_liang_meta") if existing else None
+    # 美股邏輯版本不同時，舊快照是舊邏輯算的，全部捨棄、整窗重算。
+    if existing and (existing.get("us_meta") or {}).get("logic_version") != US_LOGIC_VERSION:
+        log(f"美股邏輯版本不同（舊檔 {(existing.get('us_meta') or {}).get('logic_version')} → {US_LOGIC_VERSION}），"
+            f"捨棄舊美股快照、整窗重算。")
+        old_us_runs, old_us_liang, old_us_series = [], [], []
+        old_us_meta, old_us_liang_meta = None, None
+
+    have_kong = {r["date"] for r in old_us_runs}
+    all_dates = sorted({dt for _s, d in us_data.values()
+                        for dt in d["dates"] if dt <= us_latest})
+    window = all_dates[-US_KEEP_RUNS:]
+    missing_kong = [d for d in window if d not in have_kong]
+    new_kong = list(evaluate_dates(us_data, missing_kong, us=True).values()) if missing_kong else []
+    if missing_kong:
+        log(f"回補美股空轉多快照 {len(missing_kong)} 天："
+            f"{missing_kong[0]}–{missing_kong[-1]}")
+    us_run_list = merge_runs(old_us_runs, new_kong)
+    have_liang = {r["date"] for r in old_us_liang}
+    gap_dates = sorted({r["date"] for r in us_run_list
+                        if r["date"] not in have_liang
+                        and r["date"] <= us_latest})
+    # 美股量縮測底不顯示近榜：不收集 near_miss
+    new_liang = list(evaluate_dates_liang(us_data, gap_dates, us=True,
+                                          collect_near=False).values()) if gap_dates else []
+    us_liang_list = merge_runs(old_us_liang, new_liang)
+    changed = bool(new_kong or new_liang)
+    if not changed:
+        log(f"美股 {us_latest} 已有快照、量縮測底亦無缺口，不重跑。")
+        return False, old_us_runs, old_us_liang, old_us_series, old_us_meta, old_us_liang_meta
+
+    codes = set()
+    for r in us_run_list + us_liang_list:
+        codes.update(x["code"] for x in r["passed"])
+        codes.update(x["code"] for x in r["near_miss"])
+    fresh_us_series = build_series(us_data, codes)
+    us_series = merge_series(old_us_series, fresh_us_series)
+    log(f"美股序列：{len(us_series)} 檔（新取 {len(fresh_us_series)} 檔，兩策略入選＋近榜）")
+
+    generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    kong_latest = us_run_list[-1]["date"] if us_run_list else us_latest
+    us_meta = {
+        "generated_at": generated_at,
+        "latest_date": kong_latest,
+        "logic_version": US_LOGIC_VERSION,
+        "universe": len(us_stocks),
+        "fetched": len(us_data),
+        "failed": len(us_errors),
+        "conditions": US_CONDITIONS,
+        "liang_conditions": US_LIANG_CONDITIONS,
+        "source": "Yahoo Finance chart API v8，interval=1d（還原價）",
+        "note": "查一檔僅限資料檔內有 K 線的美股（30 天內曾入選或近榜）",
+    }
+    us_liang_meta = build_us_liang_meta(generated_at, us_liang_list, len(us_stocks),
+                                        len(us_data), kong_latest)
+    return True, us_run_list, us_liang_list, us_series, us_meta, us_liang_meta
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dates", default="", help="回補模式：逗號分隔的基準日，如 2026-12-11,2026-12-14")
@@ -578,9 +875,17 @@ def main():
     old_runs = existing.get("runs", []) if existing else []
     old_liang = existing.get("liang_runs", []) if existing else []
     old_series = existing.get("series", {}) if existing else []
+    # 美股舊資料（回補模式不動美股，每日模式才更新；失敗時保留舊資料）
+    us_run_list = existing.get("us_runs", []) if existing else []
+    us_liang_list = existing.get("us_liang_runs", []) if existing else []
+    us_series = existing.get("us_series", {}) if existing else []
+    us_meta = existing.get("us_meta") if existing else None
+    us_liang_meta = existing.get("us_liang_meta") if existing else None
+    us_changed = False
 
     if args.dates:
         # 回補模式：空轉多快照已有的保留原樣、缺的才重算；量縮測底為指定日期補快照
+        # （台股限定，美股不動）
         dates = [x.strip() for x in args.dates.split(",") if x.strip()]
         have_kong = {r["date"] for r in old_runs}
         missing_kong = [d for d in dates if d not in have_kong]
@@ -591,6 +896,7 @@ def main():
             return
         run_list = merge_runs(old_runs, new_kong)
         liang_list = merge_runs(old_liang, new_liang)
+        tw_changed = True
     else:
         # 每日模式：最新交易日兩策略一起算；同時補上量縮測底缺失的日期
         # （例如 Yahoo 晚到才給收盤的那幾天），缺口只看快照日曆內的日期。
@@ -613,10 +919,20 @@ def main():
                             if r["date"] not in have_liang
                             and r["date"] <= latest_date})
         new_liang = list(evaluate_dates_liang(data, gap_dates).values()) if gap_dates else []
-        if not new_kong and not new_liang:
-            log(f"{latest_date} 已有快照、量縮測底亦無缺口，不重跑。")
-            return
+        tw_changed = bool(new_kong or new_liang)
         liang_list = merge_runs(old_liang, new_liang)
+
+        # 美股每日更新（與台股各自判斷新交易日、各自更新；美股失敗不影響台股）
+        try:
+            (us_changed, us_run_list, us_liang_list, us_series,
+             us_meta, us_liang_meta) = update_us(existing, p2)
+        except Exception as e:
+            log(f"美股更新失敗，保留舊美股資料（台股不受影響）：{e}")
+            us_changed = False
+
+        if not tw_changed and not us_changed:
+            log(f"台股 {latest_date} 已有快照、量縮測底亦無缺口，美股亦無新快照，不重跑。")
+            return
 
     codes = set()
     for r in run_list + liang_list:
@@ -646,6 +962,11 @@ def main():
         "liang_meta": build_liang_meta(generated_at, liang_list, len(stocks),
                                         len(data), kong_latest),
         "series": series,
+        "us_runs": us_run_list,
+        "us_liang_runs": us_liang_list,
+        "us_meta": us_meta,
+        "us_liang_meta": us_liang_meta,
+        "us_series": us_series,
     }
     write_output(args.out, payload)
 
