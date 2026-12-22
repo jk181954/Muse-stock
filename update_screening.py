@@ -6,7 +6,7 @@
   B. 量縮測底（7 條，見 LIANG_CONDITIONS）：近榜＝只差 1 條。
      1. 收盤 > MA5
      2. 收盤 > MA20
-     3. 收盤 > MA50
+     3. 收盤 > MA60
      4. 20 日最小收盤價 < 20 日最小 20 日均（曾跌破均線測底）
      5. 當日成交張數 > 500 張
      6. 收盤 < MA200 × 1.4
@@ -18,7 +18,7 @@ Actions 跑時有收盤，之後又變 null）。fetch() 會跳過收盤為 null
 收盤取不到，該日的量縮測底快照會暫缺（以日期覆蓋率檢查擋下，不寫空快照），等 Yahoo
 恢復後由每日模式的缺口回補自動補上。
 
-資料：Yahoo Finance chart API v8，未還原日線（period1 2025-01-02 起，interval=1d）。
+資料：Yahoo Finance chart API v8，adjclose 還原日線（period1 2025-01-02 起，interval=1d；開/高/低按 adjclose/close 比例同步還原，成交量用原始張數）。
 清單：stocks.json（上市 1,058 檔 + 上櫃 900 檔 = 1,958 檔）；若無該檔，改抓期交所 ISIN 一覽表。
 
 用法：
@@ -44,6 +44,7 @@ import requests
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_NAME = "screening_data.js"
+LOGIC_VERSION = "adj60"  # 邏輯版本：還原價＋量縮測底 MA60。版本不同時，每日模式會忽略舊檔、整窗重算（避免新舊邏輯混用）。
 P1 = int(datetime.datetime(2025, 1, 2, tzinfo=datetime.timezone.utc).timestamp())
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 MAX_WORKERS = 20
@@ -82,7 +83,7 @@ CHECK_LABELS = {
 LIANG_CONDITIONS = [
     "1. 收盤價 > 5 日收盤價平均",
     "2. 收盤價 > 20 日收盤價平均",
-    "3. 收盤價 > 50 日收盤價平均",
+    "3. 收盤價 > 60 日收盤價平均",
     "4. 20 日最小收盤價 < 20 日最小 20 日收盤價平均（曾跌破均線測底）",
     "5. 成交張數 > 500 張（當日成交量）",
     "6. 收盤價 < 200 日收盤價平均 × 1.4",
@@ -92,7 +93,7 @@ LIANG_CONDITIONS = [
 LIANG_LABELS = {
     "1_收盤>MA5": "1 收盤>MA5",
     "2_收盤>MA20": "2 收盤>MA20",
-    "3_收盤>MA50": "3 收盤>MA50",
+    "3_收盤>MA60": "3 收盤>MA60",
     "4_20日最低收盤<20日最低MA20": "4 曾破MA20",
     "5_成交張數>500": "5 量>500張",
     "6_收盤<MA200x1.4": "6 收盤<MA200×1.4",
@@ -156,6 +157,8 @@ def period2_now():
 
 
 def fetch(symbol, p2):
+    """Yahoo chart API v8，取還原價。回傳 adjusted OHLCV（adjclose 為收盤，
+    開/高/低按 adjclose/close 比例還原；成交量用原始張數）。"""
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
            f"?period1={P1}&period2={p2}&interval=1d")
     last_err = None
@@ -176,17 +179,27 @@ def fetch(symbol, p2):
             res = res[0]
             ts = res.get("timestamp") or []
             q = res.get("indicators", {}).get("quote", [{}])[0]
+            adj = res.get("indicators", {}).get("adjclose", [{}])[0].get("adjclose")
             dates, opens, closes, highs, lows, vols = [], [], [], [], [], []
-            for t, o, c, h, l, v in zip(ts, q.get("open") or [], q.get("close") or [],
-                                        q.get("high") or [], q.get("low") or [],
-                                        q.get("volume") or []):
+            for i, t in enumerate(ts):
+                c = (q.get("close") or [None] * len(ts))[i]
                 if c is None:
                     continue
+                a = adj[i] if adj and adj[i] is not None else None
+                if a is None:
+                    a = float(c)
+                    factor = 1.0
+                else:
+                    factor = float(a) / float(c) if c else 1.0
+                o = (q.get("open") or [None] * len(ts))[i]
+                h = (q.get("high") or [None] * len(ts))[i]
+                l = (q.get("low") or [None] * len(ts))[i]
+                v = (q.get("volume") or [None] * len(ts))[i]
                 dates.append(datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d"))
-                opens.append(float(o) if o is not None else float(c))
-                closes.append(float(c))
-                highs.append(float(h) if h is not None else float(c))
-                lows.append(float(l) if l is not None else float(c))
+                closes.append(float(a))
+                opens.append(float(o) * factor if o is not None else float(a))
+                highs.append(float(h) * factor if h is not None else float(a))
+                lows.append(float(l) * factor if l is not None else float(a))
                 vols.append(int(v) if v is not None else 0)
             if len(closes) < 5:
                 return None, f"too-few {len(closes)}"
@@ -325,7 +338,7 @@ def evaluate_liang(stock, d):
     close = c[-1]
     ma5 = ma(c, 5)
     ma20 = ma(c, 20)
-    ma50 = ma(c, 50)
+    ma60 = ma(c, 60)
     ma200 = ma(c, 200)
     lo20 = min(c[-20:])
     ma20s = [sum(c[j - 19:j + 1]) / 20 for j in range(n - 20, n)]
@@ -337,7 +350,7 @@ def evaluate_liang(stock, d):
     checks = {
         "1_收盤>MA5": close > ma5,
         "2_收盤>MA20": close > ma20,
-        "3_收盤>MA50": close > ma50,
+        "3_收盤>MA60": close > ma60,
         "4_20日最低收盤<20日最低MA20": lo20 < lo20ma,
         "5_成交張數>500": vol_lots > 500,
         "6_收盤<MA200x1.4": close < ma200 * 1.4,
@@ -347,7 +360,7 @@ def evaluate_liang(stock, d):
     rec = {
         "code": stock["code"], "name": stock["name"], "market": stock["market"],
         "ind": stock["industry"], "close": round(close, 2),
-        "ma5": round(ma5, 2), "ma20": round(ma20, 2), "ma50": round(ma50, 2),
+        "ma5": round(ma5, 2), "ma20": round(ma20, 2), "ma60": round(ma60, 2),
         "ma200": round(ma200, 2),
         "pct200": round((close - ma200) / ma200 * 100, 2),
         "lo20": round(lo20, 2), "lo20ma": round(lo20ma, 2),
@@ -524,7 +537,7 @@ def build_liang_meta(generated_at, liang_list, universe, fetched, kong_latest):
         "universe": universe,
         "fetched": fetched,
         "conditions": LIANG_CONDITIONS,
-        "source": "Yahoo Finance chart API v8，interval=1d（未還原）",
+        "source": "Yahoo Finance chart API v8，interval=1d（還原價）",
         "note": note,
     }
 
@@ -556,6 +569,12 @@ def main():
     log(f"最新交易日：{latest_date}（{last_counts[latest_date]} 檔）")
 
     existing = load_existing(args.out)
+    # 邏輯版本不同（例如價格改還原價、量縮測底改 MA60）時，舊快照是舊邏輯算的，
+    # 全部捨棄、整窗重算，避免新舊混用。
+    if existing and existing.get("meta", {}).get("logic_version") != LOGIC_VERSION:
+        log(f"邏輯版本不同（舊檔 {existing.get('meta', {}).get('logic_version')} → {LOGIC_VERSION}），"
+            f"捨棄舊快照、整窗重算。")
+        existing = None
     old_runs = existing.get("runs", []) if existing else []
     old_liang = existing.get("liang_runs", []) if existing else []
     old_series = existing.get("series", {}) if existing else []
@@ -613,12 +632,13 @@ def main():
         "meta": {
             "generated_at": generated_at,
             "latest_date": kong_latest,
+            "logic_version": LOGIC_VERSION,
             "universe": len(stocks),
             "fetched": len(data),
             "failed": len(errors),
             "conditions": CONDITIONS,
             "liang_conditions": LIANG_CONDITIONS,
-            "source": "Yahoo Finance chart API v8，interval=1d（未還原）",
+            "source": "Yahoo Finance chart API v8，interval=1d（還原價）",
             "note": "查一檔僅限資料檔內有 K 線的股票（30 天內曾入選或近榜）",
         },
         "runs": run_list,

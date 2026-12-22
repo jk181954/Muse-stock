@@ -105,7 +105,7 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 <details class="conds">
   <summary id="condSummary">篩選條件（7 條，日線，上市＋上櫃，全部都要過）</summary>
   <ol id="condList"></ol>
-  <div class="note" id="condNote">近榜觀察＝只差 1 個子項。資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。</div>
+  <div class="note" id="condNote">近榜觀察＝只差 1 個子項。資料來源：Yahoo Finance 日線（還原價）。每天收盤後自動更新。</div>
 </details>
 
 <div class="watchBar"><button class="watchBtn" id="watchBtn">★ 我的關注 <span id="watchCnt"></span></button></div>
@@ -163,6 +163,7 @@ const CHECK_LABELS = {
 const LIANG_LABELS = {
   "1_收盤>MA5":"1 收盤>MA5",
   "2_收盤>MA20":"2 收盤>MA20",
+  "3_收盤>MA60":"3 收盤>MA60",
   "3_收盤>MA50":"3 收盤>MA50",
   "4_20日最低收盤<20日最低MA20":"4 曾破MA20",
   "5_成交張數>500":"5 量>500張",
@@ -174,7 +175,7 @@ function evalLiang(s){
   const c=s.close,v=s.volume,n=c.length;
   const i=n-1;
   const ma=(a,nn,j)=>{ let t=0; for(let k=j-nn+1;k<=j;k++) t+=a[k]; return t/nn; };
-  const ma5=ma(c,5,i), ma20=ma(c,20,i), ma50=ma(c,50,i), ma200=ma(c,200,i);
+  const ma5=ma(c,5,i), ma20=ma(c,20,i), ma60=ma(c,60,i), ma200=ma(c,200,i);
   const lo20=Math.min.apply(null,c.slice(i-19));
   const ma20s=[]; for(let j=i-19;j<=i;j++) ma20s.push(ma(c,20,j));
   const lo20ma=Math.min.apply(null,ma20s);
@@ -185,13 +186,13 @@ function evalLiang(s){
   const checks={
     "1_收盤>MA5":close>ma5,
     "2_收盤>MA20":close>ma20,
-    "3_收盤>MA50":close>ma50,
+    "3_收盤>MA60":close>ma60,
     "4_20日最低收盤<20日最低MA20":lo20<lo20ma,
     "5_成交張數>500":volLots>500,
     "6_收盤<MA200x1.4":close<ma200*1.4,
     "7_MA200連10日上升":up10
   };
-  return {checks,close,ma5,ma20,ma50,ma200,pct200:(close-ma200)/ma200*100,
+  return {checks,close,ma5,ma20,ma60,ma200,pct200:(close-ma200)/ma200*100,
     lo20,lo20ma,volLots,ma200chg10:(ma200s[ma200s.length-1]/ma200s[0]-1)*100,
     pct20:null,dd:null,volRatio:null,vol20lots:null,cross:null,streak:0,belowRun:0};
 }
@@ -210,7 +211,7 @@ function switchStrategy(key){
   document.getElementById("condList").innerHTML = D.meta.conditions.map(c=>"<li>"+c+"</li>").join("");
   document.getElementById("condSummary").textContent = "篩選條件（" + D.meta.conditions.length + " 條，日線，上市＋上櫃，全部都要過）";
   document.getElementById("condNote").textContent =
-    (key==="liang" ? "近榜觀察＝只差 1 條。" : "近榜觀察＝只差 1 個子項。") + "資料來源：Yahoo Finance 日線（未還原）。每天收盤後自動更新。";
+    (key==="liang" ? "近榜觀察＝只差 1 條。" : "近榜觀察＝只差 1 個子項。") + "資料來源：Yahoo Finance 日線（還原價）。每天收盤後自動更新。";
   renderNav();
   const latest=[...D.runs].sort((a,b)=> b.date.localeCompare(a.date))[0];
   if(latest) renderRun(latest.date);
@@ -533,7 +534,7 @@ function statsHTML(rec){
     return `<div class="stats">
       <div class="stat"><div class="k">MA5</div><div class="v">${fmt(rec.ma5)}</div></div>
       <div class="stat"><div class="k">MA20</div><div class="v">${fmt(rec.ma20)}</div></div>
-      <div class="stat"><div class="k">MA50</div><div class="v">${fmt(rec.ma50)}</div></div>
+      <div class="stat"><div class="k">MA60</div><div class="v">${fmt(rec.ma60 ?? rec.ma50)}</div></div>
       <div class="stat"><div class="k">MA200</div><div class="v">${fmt(rec.ma200)}</div></div>
       <div class="stat"><div class="k">20日最低收盤</div><div class="v">${fmt(rec.lo20)}</div></div>
       <div class="stat"><div class="k">20日最低MA20</div><div class="v">${fmt(rec.lo20ma)}</div></div>
@@ -642,7 +643,7 @@ function doCheck(){
     `<div><span class="${ev.checks[k]?'ok':'no'}">${ev.checks[k]?'✓':'✗'}</span> ${CL()[k]}${k==='4a'?'（站上 '+ (ev.cross?md(ev.cross):'--') +'，'+ev.streak+'天）':''}${k==='5a'?'（'+sgn(ev.pct200)+'%）':''}${k==='5b'?'（'+sgn(ev.pct20)+'%）':''}</div>`).join("");
   const rec={code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
     pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma50:ev.ma50, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
+    pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
   box.innerHTML=`<div style="margin:12px 0 4px;font-weight:900">最新交易日 ${s.dates[s.dates.length-1]}：<span style="color:${passed?BEAR:BULL}">${passed?"7 條全過":"未通過（差 "+failed.length+" 項）"}</span></div>
     <div class="checklist">${list}</div>` + cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   const card=box.querySelector(".card");
@@ -720,7 +721,7 @@ function watchCardHTML(code, run){
     const failed = Object.keys(ev.checks).filter(k=>!ev.checks[k]);
     const rec = {code, name:s.name, market:s.market, ind:"", close:ev.close, ma20:ev.ma20,
       pct20:ev.pct20, dd:ev.dd, volRatio:ev.volRatio, vol20lots:ev.vol20lots, ma200:ev.ma200,
-      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma50:ev.ma50, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
+      pct200:ev.pct200, cross:ev.cross, streak:ev.streak, belowRun:ev.belowRun, ma5:ev.ma5, ma60:ev.ma60, lo20:ev.lo20, lo20ma:ev.lo20ma, volLots:ev.volLots, ma200chg10:ev.ma200chg10, failed};
     status = '<b>已出榜</b> · 7 條過 ' + watchGroupsCur(ev) + ' 條';
     html = cardHTML(rec, passed?"pick":"near", s.dates[s.dates.length-1]);
   }
