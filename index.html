@@ -244,7 +244,7 @@ function applyData(){
   document.getElementById("updateInfo").textContent =
     "資料更新至 " + D.meta.latest_date + " 收盤 · 產生時間 " + D.meta.generated_at + "（UTC）· 母體 " + D.meta.universe + " 檔，取到 " + D.meta.fetched + " 檔 · 快照保留最近 30 個交易日";
   document.getElementById("autoUpdateLine").textContent =
-    MKT==="us" ? "自動更新：週一至週五 06:30" : "自動更新時間：週一至週五 16:15、18:00 · by cron-job.org";
+    MKT==="us" ? "自動更新：週二至週六 06:30" : "自動更新時間：週一至週五 16:15、18:00 · by cron-job.org";
   document.getElementById("condList").innerHTML = D.meta.conditions.map(c=>"<li>"+c+"</li>").join("");
   document.getElementById("condSummary").textContent = "篩選條件（" + D.meta.conditions.length + " 條，日線，" + (MKT==="us" ? "全部美股普通股" : "上市＋上櫃") + "，全部都要過）";
   document.getElementById("condNote").textContent =
