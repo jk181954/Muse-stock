@@ -162,6 +162,8 @@ canvas.cmpChart{display:block;width:100%;flex:1;min-height:0;touch-action:pan-y;
   <div class="cmpBox">
     <div class="cmpHead">
       <span class="cmpTitle" id="cmpTitle"></span>
+      <button class="tbtn" id="cmpPrevStock" title="上一檔">◀ 上一檔</button>
+      <button class="tbtn" id="cmpNextStock" title="下一檔">下一檔 ▶</button>
       <button class="tbtn crng" data-r="1M">近1月</button>
       <button class="tbtn crng" data-r="3M">近3月</button>
       <button class="tbtn crng on" data-r="6M">近6月</button>
@@ -645,12 +647,14 @@ function cmpPanelHTML(key, label, canSwap){
     <div class="cwrap" style="flex:1;min-height:0;display:flex"><canvas class="cmpChart"></canvas></div>
   </div>`;
 }
-function openCompare(code){
+function openCompare(code, list){
   const data = buildCompareData(code);
   if(!data){ return; }
   const N = data.dates.length;
   const bars = Math.min(CMP_RANGES["6M"], N);
+  const idx = (list && list.length) ? list.indexOf(code) : -1;
   CMP = {code, data, order:["stock","twii","twoii"],
+    list: (list && list.length) ? list : null, idx,
     view:{range:"6M", bars, end:N-1, start:N-bars, sel:N-1}};
   document.querySelectorAll(".crng").forEach(x=>x.classList.toggle("on", x.dataset.r==="6M"));
   document.getElementById("cmpTitle").textContent = code + " " + (D.series[code].name||"") + " · 大盤線圖比較";
@@ -665,6 +669,61 @@ function openCompare(code){
 function closeCompare(){
   document.getElementById("cmpModal").style.display = "none";
   CMP = null;
+}
+/* ---- 比較視窗內切換上一檔／下一檔（同一清單） ---- */
+function nearestIdx(dates, d){
+  // 日期字串 YYYY-MM-DD 可直接比大小；找不到就取最近的更早一天
+  let lo = 0, hi = dates.length - 1, ans = -1;
+  while(lo <= hi){
+    const mid = (lo + hi) >> 1;
+    if(dates[mid] <= d){ ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans < 0 ? 0 : ans;
+}
+function cmpHasStockAt(list, from, d){
+  let j = from + d;
+  while(j >= 0 && j < list.length){
+    if(D.series[list[j]]) return true;
+    j += d;
+  }
+  return false;
+}
+function updateCmpStockBtns(){
+  const prev = document.getElementById("cmpPrevStock");
+  const next = document.getElementById("cmpNextStock");
+  const hasList = !!(CMP && CMP.list && CMP.idx >= 0);
+  prev.style.display = hasList ? "" : "none";
+  next.style.display = hasList ? "" : "none";
+  if(hasList){
+    prev.disabled = !cmpHasStockAt(CMP.list, CMP.idx, -1);
+    next.disabled = !cmpHasStockAt(CMP.list, CMP.idx, 1);
+  }
+}
+function cmpSwitchStock(d){
+  if(!CMP || !CMP.list || CMP.idx < 0) return;
+  let j = CMP.idx + d;
+  while(j >= 0 && j < CMP.list.length && !D.series[CMP.list[j]]) j += d;
+  if(j < 0 || j >= CMP.list.length) return;
+  const code = CMP.list[j];
+  // 用日期錨定：十字線與視窗右緣停在同一交易日，區間與對調狀態不動
+  const selDate = CMP.data.dates[CMP.view.sel];
+  const endDate = CMP.data.dates[CMP.view.end];
+  const bars = CMP.view.bars;
+  const data = buildCompareData(code);
+  if(!data) return;
+  CMP.code = code;
+  CMP.data = data;
+  CMP.idx = j;
+  const N = data.dates.length;
+  CMP.view.end = nearestIdx(data.dates, endDate);
+  CMP.view.bars = Math.min(bars, N);
+  CMP.view.start = Math.max(0, CMP.view.end - CMP.view.bars + 1);
+  CMP.view.sel = nearestIdx(data.dates, selDate);
+  if(CMP.view.sel < CMP.view.start) CMP.view.sel = CMP.view.start;
+  if(CMP.view.sel > CMP.view.end) CMP.view.sel = CMP.view.end;
+  document.getElementById("cmpTitle").textContent = code + " " + (D.series[code].name||"") + " · 大盤線圖比較";
+  buildCmpPanels();
+  renderCmp();
 }
 function buildCmpPanels(){
   const box = document.getElementById("cmpPanels");
@@ -839,6 +898,7 @@ function renderCmp(){
   document.getElementById("cmpDate").textContent = CMP.data.dates[v.sel].replace(/-/g,"/");
   document.getElementById("cmpPrev").disabled = v.sel<=0;
   document.getElementById("cmpNext").disabled = v.sel>=CMP.data.dates.length-1;
+  updateCmpStockBtns();
   document.querySelectorAll("#cmpPanels .cmpPanel").forEach(panel=>{
     const key = panel.dataset.key;
     drawCmpPanel(panel, CMP.data[key]);
@@ -924,6 +984,8 @@ document.getElementById("cmpClose").addEventListener("click", closeCompare);
 document.getElementById("cmpModal").addEventListener("click", e=>{ if(e.target.id==="cmpModal") closeCompare(); });
 document.getElementById("cmpPrev").addEventListener("click", ()=>cmpStep(-1));
 document.getElementById("cmpNext").addEventListener("click", ()=>cmpStep(1));
+document.getElementById("cmpPrevStock").addEventListener("click", ()=>cmpSwitchStock(-1));
+document.getElementById("cmpNextStock").addEventListener("click", ()=>cmpSwitchStock(1));
 document.querySelectorAll(".crng").forEach(b=>b.addEventListener("click", ()=>cmpSetRange(b.dataset.r)));
 document.addEventListener("keydown", e=>{
   if(!CMP) return;
@@ -1021,6 +1083,21 @@ function cardHTML(rec, kind, runDate){
     : `<div class="empty">此檔無 K 線資料</div>`}
   </div>`;
 }
+function compareListFor(cardEl){
+  // 比較視窗裡上下檔的範圍：入選就切入選清單，近榜就切近榜，關注就切關注清單；查一檔沒有清單
+  if(cardEl.closest("#passList")){
+    const run = D.runs.find(r=>r.date===selectedDate);
+    return run ? run.passed.map(r=>r.code) : null;
+  }
+  if(cardEl.closest("#nearList")){
+    const run = D.runs.find(r=>r.date===selectedDate);
+    return run ? run.near_miss.map(r=>r.code) : null;
+  }
+  if(cardEl.closest("#watchList")){
+    return loadWL() || [];
+  }
+  return null;
+}
 function wireCard(cardEl){
   const canvas=cardEl.querySelector("canvas.chart");
   if(!canvas) return;
@@ -1034,7 +1111,7 @@ function wireCard(cardEl){
       else if(b.dataset.a==="reset"){ chart.reset(); cardEl.querySelectorAll(".rng").forEach(x=>x.classList.toggle("on", x.dataset.r==="1Y")); }
       else if(b.dataset.a==="prev") chart.step(-1);
       else if(b.dataset.a==="next") chart.step(1);
-      else if(b.dataset.a==="compare") openCompare(canvas.dataset.code);
+      else if(b.dataset.a==="compare") openCompare(canvas.dataset.code, compareListFor(cardEl));
     });
   });
 }
