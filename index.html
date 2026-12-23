@@ -652,6 +652,7 @@ function openCompare(code){
   const bars = Math.min(CMP_RANGES["6M"], N);
   CMP = {code, data, order:["stock","twii","twoii"],
     view:{range:"6M", bars, end:N-1, start:N-bars, sel:N-1}};
+  document.querySelectorAll(".crng").forEach(x=>x.classList.toggle("on", x.dataset.r==="6M"));
   document.getElementById("cmpTitle").textContent = code + " " + (D.series[code].name||"") + " · 大盤線圖比較";
   const twiiLast = data.twii.s.dates[data.twii.s.dates.length-1];
   const twoiiLast = data.twoii.s.dates[data.twoii.s.dates.length-1];
