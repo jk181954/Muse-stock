@@ -839,6 +839,128 @@ def update_us(existing, p2):
     return True, us_run_list, us_liang_list, us_series, us_meta, us_liang_meta
 
 
+# ---------- 大盤指數（比較圖用） ----------
+
+INDEX_MAX_BARS = 2500  # 指數歷史保留上限（長期累積，不只留一年）
+INDEX_SEED_FILE = "index_seed.json"  # repo 內附的加權＋櫃買種子序列（首次無舊資料時用）
+TPEX_INDEX_URL = "https://www.tpex.org.tw/openapi/v1/tpex_index"
+
+
+def _series_from_rows(name, market, rows):
+    """把 [{d, o, h, l, c, v}] 轉成 series 格式。"""
+    return {
+        "name": name, "market": market,
+        "dates": [r["d"] for r in rows],
+        "open": [round(r["o"], 2) for r in rows],
+        "high": [round(r["h"], 2) for r in rows],
+        "low": [round(r["l"], 2) for r in rows],
+        "close": [round(r["c"], 2) for r in rows],
+        "volume": [int(r.get("v", 0)) for r in rows],
+    }
+
+
+def _rows_of(series):
+    if not series:
+        return []
+    return [{"d": d, "o": o, "h": h, "l": l, "c": c, "v": v}
+            for d, o, h, l, c, v in zip(series["dates"], series["open"], series["high"],
+                                       series["low"], series["close"], series["volume"])]
+
+
+def load_index_seed():
+    """讀 repo 內附的 index_seed.json，回傳 (twii_series, twoii_series) 或 (None, None)。"""
+    js = os.path.join(BASE_DIR, INDEX_SEED_FILE)
+    if not os.path.exists(js):
+        return None, None
+    with open(js, encoding="utf-8") as f:
+        seed = json.load(f)
+    twii = seed.get("index_twii")
+    twoii = seed.get("index_twoii")
+    log(f"指數種子檔：加權 {len(twii['dates']) if twii else 0} 根、"
+        f"櫃買 {len(twoii['dates']) if twoii else 0} 根")
+    return twii, twoii
+
+
+def fetch_tpex_index():
+    """TPEx 官方 OpenAPI 櫃買指數（只給當月）。回傳 [{d, o, h, l, c, v}]，失敗回傳 None。
+    TPEx 站台較慢，timeout 放寬、重試 3 次。"""
+    last_err = None
+    for attempt in range(3):
+        try:
+            r = requests.get(TPEX_INDEX_URL, headers=HEADERS, timeout=60)
+            r.raise_for_status()
+            out = []
+            for row in r.json():
+                ds = row.get("Date", "")
+                if len(ds) != 8:
+                    continue
+                dt = f"{ds[:4]}-{ds[4:6]}-{ds[6:8]}"
+                out.append({"d": dt, "o": float(row["Open"]), "h": float(row["High"]),
+                            "l": float(row["Low"]), "c": float(row["Close"]), "v": 0})
+            out.sort(key=lambda x: x["d"])
+            return out
+        except Exception as e:
+            last_err = str(e)
+            log(f"TPEx 櫃買指數抓取失敗（嘗試 {attempt + 1}/3）：{e}")
+            time.sleep(3 + attempt * 3)
+    log(f"TPEx 櫃買指數 3 次皆失敗：{last_err}")
+    return None
+
+
+def merge_index_series(old, new_rows, name, market):
+    """把 new_rows（[{d,o,h,l,c,v}]）併入 old series。重疊日期以新取的值為準
+    （Yahoo 當日收盤會事後修正，取最新鮮的）；新取的沒有的日期（例如 Yahoo 回傳
+    null 的那天）保留舊值；只補新日期。保留最近 INDEX_MAX_BARS 根。"""
+    by_date = {r["d"]: r for r in _rows_of(old)}
+    for r in new_rows:
+        by_date[r["d"]] = r
+    rows = sorted(by_date.values(), key=lambda x: x["d"])
+    rows = rows[-INDEX_MAX_BARS:]
+    return _series_from_rows(name, market, rows)
+
+
+def update_indices(existing, p2):
+    """更新大盤指數序列。回傳 (index_twii, index_twoii)（series 格式）。
+    加權從 Yahoo ^TWII、櫃買從 TPEx 官方 API；任一邊失敗時保留舊資料、不影響另一邊。
+    首次無舊資料時用 index_seed.json 當種子。"""
+    old_twii = existing.get("index_twii") if existing else None
+    old_twoii = existing.get("index_twoii") if existing else None
+    if old_twii is None or old_twoii is None:
+        seed_twii, seed_twoii = load_index_seed()
+        if old_twii is None:
+            old_twii = seed_twii
+        if old_twoii is None:
+            old_twoii = seed_twoii
+    # 加權：Yahoo ^TWII（指數無除權息，adjclose＝收盤）
+    twii = old_twii
+    try:
+        d, err = fetch("^TWII", p2)
+        if d is None:
+            log(f"加權指數 Yahoo 抓取失敗（{err}），保留舊資料")
+        else:
+            new_rows = [{"d": dt, "o": o, "h": h, "l": l, "c": c, "v": v}
+                        for dt, o, h, l, c, v in zip(d["dates"], d["open"], d["high"],
+                                                     d["low"], d["close"], d["volume"])]
+            before = len(old_twii["dates"]) if old_twii else 0
+            twii = merge_index_series(old_twii, new_rows, "加權指數", "指數")
+            log(f"加權指數：{before} 根 → {len(twii['dates'])} 根（最新 {twii['dates'][-1]}）")
+    except Exception as e:
+        log(f"加權指數更新失敗，保留舊資料：{e}")
+    # 櫃買：TPEx 官方 API（只給當月，取當日那根補進來）
+    twoii = old_twoii
+    try:
+        rows = fetch_tpex_index()
+        if rows is None:
+            log("櫃買指數 TPEx 抓取失敗，保留舊資料")
+        else:
+            before = len(old_twoii["dates"]) if old_twoii else 0
+            twoii = merge_index_series(old_twoii, rows, "櫃買指數", "指數")
+            log(f"櫃買指數：{before} 根 → {len(twoii['dates'])} 根（最新 {twoii['dates'][-1]}）")
+    except Exception as e:
+        log(f"櫃買指數更新失敗，保留舊資料：{e}")
+    return twii, twoii
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dates", default="", help="回補模式：逗號分隔的基準日，如 2026-12-11,2026-12-14")
@@ -882,6 +1004,9 @@ def main():
     us_meta = existing.get("us_meta") if existing else None
     us_liang_meta = existing.get("us_liang_meta") if existing else None
     us_changed = False
+    # 大盤指數舊資料（回補模式不動，每日模式才更新）
+    index_twii = existing.get("index_twii") if existing else None
+    index_twoii = existing.get("index_twoii") if existing else None
 
     if args.dates:
         # 回補模式：空轉多快照已有的保留原樣、缺的才重算；量縮測底為指定日期補快照
@@ -930,8 +1055,22 @@ def main():
             log(f"美股更新失敗，保留舊美股資料（台股不受影響）：{e}")
             us_changed = False
 
-        if not tw_changed and not us_changed:
-            log(f"台股 {latest_date} 已有快照、量縮測底亦無缺口，美股亦無新快照，不重跑。")
+        # 大盤指數每日更新（加權 Yahoo、櫃買 TPEx；失敗時保留舊資料，不影響篩選）
+        old_twii_last = index_twii["dates"][-1] if index_twii else None
+        old_twoii_last = index_twoii["dates"][-1] if index_twoii else None
+        try:
+            index_twii, index_twoii = update_indices(existing, p2)
+        except Exception as e:
+            log(f"大盤指數更新失敗，保留舊指數資料：{e}")
+        index_changed = (
+            (index_twii is not None and index_twii["dates"][-1] != old_twii_last)
+            or (index_twoii is not None and index_twoii["dates"][-1] != old_twoii_last)
+            or (index_twii is not None and old_twii_last is None)
+            or (index_twoii is not None and old_twoii_last is None)
+        )
+
+        if not tw_changed and not us_changed and not index_changed:
+            log(f"台股 {latest_date} 已有快照、量縮測底亦無缺口，美股亦無新快照，指數亦無新資料，不重跑。")
             return
 
     codes = set()
@@ -967,6 +1106,8 @@ def main():
         "us_meta": us_meta,
         "us_liang_meta": us_liang_meta,
         "us_series": us_series,
+        "index_twii": index_twii,
+        "index_twoii": index_twoii,
     }
     write_output(args.out, payload)
 

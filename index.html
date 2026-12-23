@@ -89,6 +89,23 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 .stratBar{display:flex;gap:8px;margin:4px 0 14px}
 .stratBtn{flex:1;padding:12px;border-radius:12px;font-size:16px;font-weight:900;cursor:pointer;border:1px solid var(--bdr2);color:var(--muted);background:var(--bg2);font-family:var(--sans)}
 .stratBtn.on{background:var(--blue);border-color:var(--blue);color:#fff}
+
+/* ---- 大盤線圖比較 ---- */
+.cmpModal{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:8px}
+.cmpBox{background:var(--bg2);border:1px solid var(--bdr2);border-radius:16px;width:100%;max-width:1100px;height:94vh;height:94dvh;display:flex;flex-direction:column;padding:10px 12px;overflow:hidden}
+.cmpHead{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
+.cmpTitle{font-size:14px;font-weight:900;margin-right:2px}
+.cmpHead .tbtn{font-size:11px;padding:5px 8px}
+.cmpDate{font-size:12px;font-family:var(--mono);color:var(--text);min-width:84px;text-align:center}
+.cmpPanels{flex:1;display:flex;flex-direction:column;gap:6px;min-height:0}
+.cmpPanel{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--bdr);border-radius:10px;padding:5px 8px;background:var(--bg)}
+.cmpPanelHead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.cmpLabel{font-size:12px;font-weight:900}
+.cmpSwap{font-size:11px;padding:3px 8px}
+.cmpReadout{font-size:11px}
+canvas.cmpChart{display:block;width:100%;flex:1;min-height:0;touch-action:pan-y;cursor:crosshair}
+.cmpNote{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.6}
+@media(max-width:640px){.cmpBox{padding:8px}.cmpTitle{font-size:13px}}
 </style>
 </head>
 <body>
@@ -140,6 +157,25 @@ footer{margin-top:28px;font-size:12px;color:var(--muted2);line-height:1.8;font-f
 </div>
 
 <button class="toTop" id="toTop" title="回到最上方">↑</button>
+
+<div class="cmpModal" id="cmpModal" style="display:none">
+  <div class="cmpBox">
+    <div class="cmpHead">
+      <span class="cmpTitle" id="cmpTitle"></span>
+      <button class="tbtn crng" data-r="1M">近1月</button>
+      <button class="tbtn crng" data-r="3M">近3月</button>
+      <button class="tbtn crng on" data-r="6M">近6月</button>
+      <button class="tbtn crng" data-r="1Y">近1年</button>
+      <span style="flex:1"></span>
+      <button class="tbtn step" id="cmpPrev">◀</button>
+      <span class="cmpDate" id="cmpDate"></span>
+      <button class="tbtn step" id="cmpNext">▶</button>
+      <button class="tbtn" id="cmpClose">✕</button>
+    </div>
+    <div class="cmpPanels" id="cmpPanels"></div>
+    <div class="cmpNote" id="cmpNote"></div>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -571,6 +607,330 @@ function createChart(canvas, code, uptoDate){
   return api;
 }
 
+/* ---- 大盤線圖比較 ---- */
+const CMP_RANGES = {"1M":22, "3M":60, "6M":125, "1Y":250};
+let CMP = null;
+function hasIndexData(){
+  const sd = window.SCREENING_DATA;
+  return !!(sd && sd.index_twii && sd.index_twoii &&
+    sd.index_twii.dates && sd.index_twii.dates.length &&
+    sd.index_twoii.dates && sd.index_twoii.dates.length);
+}
+function buildCompareData(code){
+  const stock = D.series[code];
+  const sd = window.SCREENING_DATA;
+  const twii = sd.index_twii, twoii = sd.index_twoii;
+  if(!stock || !twii || !twoii) return null;
+  const dateSet = new Set();
+  [stock, twii, twoii].forEach(s=>s.dates.forEach(d=>dateSet.add(d)));
+  const dates = [...dateSet].sort();
+  function align(s, label){
+    const idxByDate = new Map(s.dates.map((d,i)=>[d,i]));
+    const mas = {};
+    for(const n of MA_LIST) mas[n] = maArr(s.close, n);
+    return {s, label, idxByDate, mas,
+      vma5: maArr(s.volume,5), vma20: maArr(s.volume,20)};
+  }
+  return {
+    dates,
+    stock: align(stock, code + " " + (stock.name||"")),
+    twii: align(twii, "加權指數"),
+    twoii: align(twoii, "櫃買指數"),
+  };
+}
+function cmpPanelHTML(key, label, canSwap){
+  return `<div class="cmpPanel" data-key="${key}">
+    <div class="cmpPanelHead"><span class="cmpLabel">${label}</span>${canSwap?'<button class="tbtn cmpSwap">⇅ 上下對調</button>':""}</div>
+    <div class="readout cmpReadout"></div>
+    <div class="cwrap" style="flex:1;min-height:0;display:flex"><canvas class="cmpChart"></canvas></div>
+  </div>`;
+}
+function openCompare(code){
+  const data = buildCompareData(code);
+  if(!data){ return; }
+  const N = data.dates.length;
+  const bars = Math.min(CMP_RANGES["6M"], N);
+  CMP = {code, data, order:["stock","twii","twoii"],
+    view:{range:"6M", bars, end:N-1, start:N-bars, sel:N-1}};
+  document.getElementById("cmpTitle").textContent = code + " " + (D.series[code].name||"") + " · 大盤線圖比較";
+  const twiiLast = data.twii.s.dates[data.twii.s.dates.length-1];
+  const twoiiLast = data.twoii.s.dates[data.twoii.s.dates.length-1];
+  document.getElementById("cmpNote").textContent =
+    "加權指數 " + twiiLast.replace(/-/g,"/") + " 止 · 櫃買指數 " + twoiiLast.replace(/-/g,"/") + " 止（櫃買中心官方資料）· 三圖交易日對齊，休市日不留空隙";
+  document.getElementById("cmpModal").style.display = "flex";
+  buildCmpPanels();
+  renderCmp();
+}
+function closeCompare(){
+  document.getElementById("cmpModal").style.display = "none";
+  CMP = null;
+}
+function buildCmpPanels(){
+  const box = document.getElementById("cmpPanels");
+  box.innerHTML = CMP.order.map(k=>{
+    const a = CMP.data[k];
+    return cmpPanelHTML(k, a.label, k!=="stock");
+  }).join("");
+  box.querySelectorAll(".cmpSwap").forEach(b=>{
+    b.addEventListener("click", ()=>{
+      const o = CMP.order;
+      const i = o.indexOf("twii"), j = o.indexOf("twoii");
+      if(i>=0 && j>=0){ const t=o[i]; o[i]=o[j]; o[j]=t; buildCmpPanels(); renderCmp(); }
+    });
+  });
+  box.querySelectorAll("canvas.cmpChart").forEach(cv=>wireCmpCanvas(cv));
+}
+function cmpSetRange(r){
+  const N = CMP.data.dates.length;
+  const bars = Math.min(CMP_RANGES[r]||125, N);
+  CMP.view.range = r;
+  CMP.view.bars = bars;
+  CMP.view.end = N-1;
+  CMP.view.start = N-bars;
+  CMP.view.sel = N-1;
+  document.querySelectorAll(".crng").forEach(x=>x.classList.toggle("on", x.dataset.r===r));
+  renderCmp();
+}
+function cmpStep(d){
+  const N = CMP.data.dates.length;
+  const v = CMP.view;
+  v.sel = Math.max(0, Math.min(N-1, v.sel+d));
+  if(v.sel < v.start){ v.end = v.start + v.bars - 1; v.start = v.sel; v.end = v.start + v.bars - 1; }
+  if(v.sel > v.end){ v.end = v.sel; v.start = v.end - v.bars + 1; }
+  renderCmp();
+}
+function cmpZoom(factor, anchorIdx){
+  const N = CMP.data.dates.length;
+  const v = CMP.view;
+  const nb = Math.max(20, Math.min(N, Math.round(v.bars*factor)));
+  const frac = anchorIdx!=null ? (anchorIdx-v.start+0.5)/v.bars : (v.end-v.start+0.5)/v.bars;
+  let ns = anchorIdx!=null ? Math.round(anchorIdx-frac*nb) : v.end-nb+1;
+  ns = Math.max(0, Math.min(N-nb, ns));
+  v.bars = nb; v.start = ns; v.end = ns+nb-1;
+  if(v.sel<v.start) v.sel=v.start;
+  if(v.sel>v.end) v.sel=v.end;
+  renderCmp();
+}
+function drawCmpPanel(panel, aligned){
+  const canvas = panel.querySelector("canvas.cmpChart");
+  const readoutEl = panel.querySelector(".cmpReadout");
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio||1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if(!W || !H) return;
+  canvas.width = Math.round(W*dpr); canvas.height = Math.round(H*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const v = CMP.view, dates = CMP.data.dates, s = aligned.s;
+  const padL=4, padR=52, padT=8, padB=4;
+  const priceH = Math.round((H-padT-padB)*0.72), volH = H-padT-padB-priceH-10;
+  const bars = v.end-v.start+1;
+  const bw = (W-padL-padR)/bars;
+  const x = u => padL+(u-v.start+0.5)*bw;
+  ctx.clearRect(0,0,W,H);
+  // find visible range of this series
+  let lo=Infinity, hi=-Infinity, vmax=0, hasAny=false;
+  for(let u=v.start; u<=v.end; u++){
+    const i = aligned.idxByDate.get(dates[u]);
+    if(i==null) continue;
+    hasAny = true;
+    lo=Math.min(lo,s.low[i]); hi=Math.max(hi,s.high[i]); vmax=Math.max(vmax,s.volume[i]);
+  }
+  if(!hasAny){
+    ctx.fillStyle="#64748b"; ctx.font="11px JetBrains Mono, monospace"; ctx.textAlign="center";
+    ctx.fillText("此區間無資料", W/2, H/2);
+    ctx.textAlign="left";
+    readoutEl.innerHTML = `<b>${dates[v.sel]}</b> 無資料`;
+    return;
+  }
+  const pad=(hi-lo)*0.06||1; lo-=pad; hi+=pad;
+  const yP = val => padT + (hi-val)/(hi-lo)*priceH;
+  const volTop = padT+priceH+10;
+  const yV = val => volTop + volH - (val/vmax)*volH;
+  // grid + price axis
+  ctx.strokeStyle="#18222e"; ctx.fillStyle="#64748b"; ctx.font="10px JetBrains Mono, monospace"; ctx.textAlign="left";
+  for(let k=0;k<=4;k++){
+    const val=lo+(hi-lo)*k/4, y=yP(val);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(W-padR,y); ctx.stroke();
+    ctx.fillText(fmt(val, val>=100?0:2), W-padR+6, y+3);
+  }
+  if(vmax>0) ctx.fillText(vmax>=1000000?(vmax/1000000).toFixed(1)+"M":Math.round(vmax/1000)+"K", W-padR+6, volTop+10);
+  // MA lines
+  for(const n of MA_LIST){
+    const arr=aligned.mas[n]; ctx.strokeStyle=MA_COLORS[n]; ctx.lineWidth=1; ctx.beginPath();
+    let started=false;
+    for(let u=v.start; u<=v.end; u++){
+      const i = aligned.idxByDate.get(dates[u]);
+      if(i==null) continue;
+      const val=arr[i]; if(val==null) continue;
+      const xx=x(u), y=yP(val);
+      if(!started){ctx.moveTo(xx,y);started=true;} else ctx.lineTo(xx,y);
+    }
+    ctx.stroke();
+  }
+  // K bars
+  for(let u=v.start; u<=v.end; u++){
+    const i = aligned.idxByDate.get(dates[u]);
+    if(i==null) continue;
+    const up=s.close[i]>=s.open[i], col=up?BULL:BEAR;
+    const xx=x(u), w=Math.max(1, Math.min(9, bw*0.7));
+    ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(xx,yP(s.high[i])); ctx.lineTo(xx,yP(s.low[i])); ctx.stroke();
+    const yO=yP(s.open[i]), yC=yP(s.close[i]);
+    ctx.fillRect(xx-w/2, Math.min(yO,yC), w, Math.max(1, Math.abs(yC-yO)));
+  }
+  // volume bars + MV
+  if(vmax>0){
+    for(let u=v.start; u<=v.end; u++){
+      const i = aligned.idxByDate.get(dates[u]);
+      if(i==null) continue;
+      const up=s.close[i]>=s.open[i];
+      ctx.fillStyle=up?"rgba(255,77,109,.55)":"rgba(34,197,94,.55)";
+      const xx=x(u), w=Math.max(1, Math.min(9, bw*0.7));
+      ctx.fillRect(xx-w/2, yV(s.volume[i]), w, Math.max(1, volTop+volH-yV(s.volume[i])));
+    }
+    for(const n of [5,20]){
+      const arr=n===5?aligned.vma5:aligned.vma20;
+      ctx.strokeStyle=n===5?"#fbbf24":"#4f8cff"; ctx.lineWidth=1; ctx.beginPath();
+      let started=false;
+      for(let u=v.start; u<=v.end; u++){
+        const i = aligned.idxByDate.get(dates[u]);
+        if(i==null) continue;
+        const val=arr[i]; if(val==null) continue;
+        const xx=x(u), y=yV(val);
+        if(!started){ctx.moveTo(xx,y);started=true;} else ctx.lineTo(xx,y);
+      }
+      ctx.stroke();
+    }
+  }
+  // crosshair
+  if(v.sel>=v.start && v.sel<=v.end){
+    const xx=x(v.sel);
+    ctx.save(); ctx.strokeStyle="rgba(248,250,252,.55)"; ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.moveTo(xx,padT); ctx.lineTo(xx,volTop+volH); ctx.stroke();
+    const si = aligned.idxByDate.get(dates[v.sel]);
+    if(si!=null){
+      ctx.beginPath(); ctx.moveTo(padL,yP(s.close[si])); ctx.lineTo(W-padR,yP(s.close[si])); ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle="#f8fafc"; ctx.font="bold 10px JetBrains Mono, monospace";
+      ctx.fillText(fmt(s.close[si], s.close[si]>=100?0:2), W-padR+6, yP(s.close[si])+3);
+    } else ctx.restore();
+  }
+  // date labels
+  ctx.fillStyle="#64748b"; ctx.font="10px JetBrains Mono, monospace"; ctx.textAlign="center";
+  const step=Math.max(1, Math.floor(bars/5));
+  for(let k=0;k<bars;k+=step){ const u=v.start+k; ctx.fillText(md(dates[u]), x(u), H-2); }
+  ctx.textAlign="left";
+  // readout
+  const si = aligned.idxByDate.get(dates[v.sel]);
+  if(si==null){
+    readoutEl.innerHTML = `<b>${dates[v.sel]}</b> 無資料`;
+  } else {
+    const prev = si>0 ? s.close[si-1] : s.open[si];
+    const chg=(s.close[si]/prev-1)*100;
+    const mas=MA_LIST.map(n=>`MA${n} ${fmt(aligned.mas[n][si])}`).join("  ");
+    const volTxt = s.volume[si] ? `量 ${Math.round(s.volume[si]/1000).toLocaleString()}張` : "";
+    readoutEl.innerHTML = `<b>${dates[v.sel]}</b> 開 ${fmt(s.open[si])} 高 ${fmt(s.high[si])} 低 ${fmt(s.low[si])} 收 <b>${fmt(s.close[si])}</b> <span style="color:${chg>=0?BULL:BEAR}">${sgn(chg)}%</span> ${volTxt}<br>${mas}`;
+  }
+}
+function renderCmp(){
+  if(!CMP) return;
+  const v = CMP.view;
+  document.getElementById("cmpDate").textContent = CMP.data.dates[v.sel].replace(/-/g,"/");
+  document.getElementById("cmpPrev").disabled = v.sel<=0;
+  document.getElementById("cmpNext").disabled = v.sel>=CMP.data.dates.length-1;
+  document.querySelectorAll("#cmpPanels .cmpPanel").forEach(panel=>{
+    const key = panel.dataset.key;
+    drawCmpPanel(panel, CMP.data[key]);
+  });
+}
+function wireCmpCanvas(canvas){
+  const ptrs=new Map(); let dragX=null, dragMoved=false, pinchD0=0, pinchBars0=0, pinchAnchor=0;
+  function geom(){
+    const rect=canvas.getBoundingClientRect();
+    const v=CMP.view;
+    const padL=4, padR=52;
+    const bw=(rect.width-padL-padR)/v.bars;
+    return {rect, padL, padR, bw};
+  }
+  function idxAt(clientX){
+    const g=geom(), v=CMP.view;
+    return Math.max(v.start, Math.min(v.end, Math.floor(v.start+(clientX-g.rect.left-g.padL)/g.bw)));
+  }
+  canvas.addEventListener("pointerdown", e=>{
+    canvas.setPointerCapture(e.pointerId);
+    ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if(ptrs.size===1){ dragX=e.clientX; dragMoved=false; }
+    if(ptrs.size===2){
+      const p=[...ptrs.values()];
+      pinchD0=Math.hypot(p[0].x-p[1].x, p[0].y-p[1].y);
+      pinchBars0=CMP.view.bars;
+      const midX=(p[0].x+p[1].x)/2;
+      pinchAnchor=idxAt(midX);
+    }
+  });
+  canvas.addEventListener("pointermove", e=>{
+    const v=CMP.view;
+    if(ptrs.has(e.pointerId)) ptrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if(ptrs.size===2 && pinchD0>0){
+      const p=[...ptrs.values()];
+      const d1=Math.hypot(p[0].x-p[1].x, p[0].y-p[1].y);
+      const nb=Math.max(20, Math.min(CMP.data.dates.length, Math.round(pinchBars0*pinchD0/Math.max(1,d1))));
+      const frac=(pinchAnchor-v.start+0.5)/v.bars;
+      let ns=Math.round(pinchAnchor-frac*nb);
+      ns=Math.max(0, Math.min(CMP.data.dates.length-nb, ns));
+      v.bars=nb; v.start=ns; v.end=ns+nb-1;
+      if(v.sel<v.start) v.sel=v.start; if(v.sel>v.end) v.sel=v.end;
+      renderCmp(); return;
+    }
+    if(ptrs.size===1 && dragX!=null){
+      const g=geom();
+      const dx=e.clientX-dragX, shift=Math.round(dx/g.bw);
+      if(shift!==0){
+        dragMoved=true;
+        let ns=v.start-shift;
+        ns=Math.max(0, Math.min(CMP.data.dates.length-v.bars, ns));
+        v.start=ns; v.end=ns+v.bars-1;
+        dragX=e.clientX; renderCmp();
+      }
+      return;
+    }
+    if(e.pointerType==="mouse" && ptrs.size===0){
+      const i=idxAt(e.clientX);
+      if(i!==v.sel){ v.sel=i; renderCmp(); }
+    }
+  });
+  function endPtr(e){
+    ptrs.delete(e.pointerId);
+    if(ptrs.size<2) pinchD0=0;
+    if(ptrs.size===0){
+      if(dragX!=null && !dragMoved){
+        const i=idxAt(e.clientX);
+        CMP.view.sel=i; renderCmp();
+      }
+      dragX=null;
+    }
+  }
+  canvas.addEventListener("pointerup", endPtr);
+  canvas.addEventListener("pointercancel", endPtr);
+  canvas.addEventListener("wheel", e=>{
+    e.preventDefault();
+    const i=idxAt(e.clientX);
+    cmpZoom(e.deltaY<0?0.8:1.25, i);
+  }, {passive:false});
+  canvas.addEventListener("dblclick", ()=>{ cmpSetRange(CMP.view.range); });
+}
+document.getElementById("cmpClose").addEventListener("click", closeCompare);
+document.getElementById("cmpModal").addEventListener("click", e=>{ if(e.target.id==="cmpModal") closeCompare(); });
+document.getElementById("cmpPrev").addEventListener("click", ()=>cmpStep(-1));
+document.getElementById("cmpNext").addEventListener("click", ()=>cmpStep(1));
+document.querySelectorAll(".crng").forEach(b=>b.addEventListener("click", ()=>cmpSetRange(b.dataset.r)));
+document.addEventListener("keydown", e=>{
+  if(!CMP) return;
+  if(e.key==="Escape") closeCompare();
+  else if(e.key==="ArrowLeft") cmpStep(-1);
+  else if(e.key==="ArrowRight") cmpStep(1);
+});
+
 /* ---- 卡片與清單 ---- */
 let selectedDate = null;
 
@@ -649,6 +1009,7 @@ function cardHTML(rec, kind, runDate){
       <button class="tbtn" data-a="zin">＋</button>
       <button class="tbtn" data-a="zout">－</button>
       <button class="tbtn" data-a="reset">全圖</button>
+      ${MKT==="tw" && hasIndexData() ? `<button class="tbtn" data-a="compare">大盤線圖比較</button>` : ""}
     </div>
     <div class="readout"></div>
     <div class="cwrap"><canvas class="chart" data-code="${rec.code}"></canvas></div>
@@ -672,6 +1033,7 @@ function wireCard(cardEl){
       else if(b.dataset.a==="reset"){ chart.reset(); cardEl.querySelectorAll(".rng").forEach(x=>x.classList.toggle("on", x.dataset.r==="1Y")); }
       else if(b.dataset.a==="prev") chart.step(-1);
       else if(b.dataset.a==="next") chart.step(1);
+      else if(b.dataset.a==="compare") openCompare(canvas.dataset.code);
     });
   });
 }
@@ -866,7 +1228,7 @@ window.addEventListener("scroll", ()=>{ toTop.classList.toggle("show", window.sc
 toTop.addEventListener("click", ()=>window.scrollTo({top:0, behavior:"smooth"}));
 document.getElementById("checkBtn").addEventListener("click", doCheck);
 document.getElementById("codeInput").addEventListener("keydown", e=>{ if(e.key==="Enter") doCheck(); });
-window.addEventListener("resize", ()=>{ charts.forEach(c=>c.render()); });
+window.addEventListener("resize", ()=>{ charts.forEach(c=>c.render()); if(CMP) renderCmp(); });
 </script>
 </body>
 </html>
