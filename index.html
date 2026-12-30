@@ -385,6 +385,13 @@ function createChart(canvas, code, uptoDate){
   st.vmas[5]=maArr(s.volume,5); st.vmas[20]=maArr(s.volume,20);
   const marks = marksFor(code, uptoDate);
   st.marks = marks;
+  // 均線扣抵：以圖上最後一根（回看日期時為該日最後一根）為基準，往前推 N-1 根的收盤價
+  const anchorIdx = (()=>{ if(!uptoDate) return N-1; let a=N-1; while(a>0 && s.dates[a]>uptoDate) a--; return a; })();
+  st.dedAnchorDate = s.dates[anchorIdx];
+  st.dedAnchored = st.dedAnchorDate < s.dates[N-1];
+  st.ded = MA_LIST.map(n=>{ const idx=anchorIdx-(n-1); return idx>=0 ? {n, idx, price:s.close[idx], date:s.dates[idx]} : null; }).filter(Boolean);
+  st.showMarks = true;
+  st.showDedLines = true;
   function applyRange(){
     const want = st.range==="1Y"?250: st.range==="6M"?125: 60;
     st.bars = Math.min(want, N);
@@ -394,7 +401,7 @@ function createChart(canvas, code, uptoDate){
   }
   applyRange();
 
-  const readoutEl = canvas.parentElement.querySelector(".readout");
+  const readoutEl = canvas.closest(".card").querySelector(".readout");
   const ctx = canvas.getContext("2d");
   let W=0, H=0, dpr=1;
 
@@ -432,7 +439,8 @@ function createChart(canvas, code, uptoDate){
     }
     // volume axis
     ctx.fillText(vmax>=1000000? (vmax/1000000).toFixed(1)+"M" : Math.round(vmax/1000)+"K", W-g.padR+6, volTop+10);
-    // marks
+    // marks（標示線開關）
+    if(st.showMarks){
     const markIdx = {};
     for(const d of marks.pick){ const i=s.dates.indexOf(d); if(i>=0) (markIdx[i]=markIdx[i]||[]).push("pick"); }
     for(const d of marks.near){ const i=s.dates.indexOf(d); if(i>=0) (markIdx[i]=markIdx[i]||[]).push("near"); }
@@ -459,6 +467,7 @@ function createChart(canvas, code, uptoDate){
         ctx.fillText(lbl, Math.min(x+4, W-g.padR-64), 12);
         lastLabelX=x;
       }
+    }
     }
     // MA lines
     for(const n of MA_LIST){
@@ -489,6 +498,40 @@ function createChart(canvas, code, uptoDate){
       for(const i of idx){ const v=arr[i]; if(v==null) continue; const x=g.x(i), y=yV(v); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); }
       ctx.stroke();
     }
+    // 均線扣抵虛線：與扣抵根是否在畫面內脫鉤，價格軸不為扣抵價放寬
+    if(st.showDedLines){
+      let topSlot=0, botSlot=0;
+      for(const d of st.ded){
+        const col=MA_COLORS[d.n];
+        if(d.price>hi){
+          const y=g.padT+8+topSlot*13; topSlot++;
+          ctx.save(); ctx.strokeStyle=col; ctx.globalAlpha=.8; ctx.setLineDash([4,4]); ctx.lineWidth=1;
+          ctx.beginPath(); ctx.moveTo(g.padL,y); ctx.lineTo(W-g.padR,y); ctx.stroke(); ctx.restore();
+          ctx.save(); ctx.fillStyle=col; ctx.font="bold 10px JetBrains Mono, monospace"; ctx.textAlign="left";
+          ctx.fillText(d.n+"▲"+fmt(d.price), g.padL+4, y+3); ctx.restore();
+        } else if(d.price<lo){
+          const y=g.padT+g.priceH-4-botSlot*13; botSlot++;
+          ctx.save(); ctx.strokeStyle=col; ctx.globalAlpha=.8; ctx.setLineDash([4,4]); ctx.lineWidth=1;
+          ctx.beginPath(); ctx.moveTo(g.padL,y); ctx.lineTo(W-g.padR,y); ctx.stroke(); ctx.restore();
+          ctx.save(); ctx.fillStyle=col; ctx.font="bold 10px JetBrains Mono, monospace"; ctx.textAlign="left";
+          ctx.fillText(d.n+"▼"+fmt(d.price), g.padL+4, y+3); ctx.restore();
+        } else {
+          const y=yP(d.price);
+          ctx.save(); ctx.strokeStyle=col; ctx.globalAlpha=.55; ctx.setLineDash([4,4]); ctx.lineWidth=1;
+          ctx.beginPath(); ctx.moveTo(g.padL,y); ctx.lineTo(W-g.padR,y); ctx.stroke(); ctx.restore();
+        }
+      }
+    }
+    // 扣抵根標記（只在該根在畫面內時顯示）
+    for(const d of st.ded){
+      if(d.idx<st.start||d.idx>st.end) continue;
+      const x=g.x(d.idx), y=yP(d.price);
+      ctx.save(); ctx.fillStyle=MA_COLORS[d.n];
+      ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fill();
+      ctx.font="bold 10px JetBrains Mono, monospace"; ctx.textAlign="left";
+      ctx.fillText(String(d.n), x+5, y-5);
+      ctx.restore();
+    }
     // crosshair
     if(st.sel>=st.start && st.sel<=st.end){
       const x=g.x(st.sel);
@@ -514,7 +557,11 @@ function createChart(canvas, code, uptoDate){
     const volTxt = MKT==="us"
       ? `量 ${Math.round(s.volume[i]).toLocaleString()}股`
       : `量 ${Math.round(s.volume[i]/1000).toLocaleString()}張`;
-    readoutEl.innerHTML = `<b>${s.dates[i]}</b> 開 ${fmt(s.open[i])} 高 ${fmt(s.high[i])} 低 ${fmt(s.low[i])} 收 <b>${MKT==="us" ? "$"+fmt(s.close[i]) : fmt(s.close[i])}</b> <span style="color:${chg>=0?BULL:BEAR}">${sgn(chg)}%</span> ${volTxt}<br>${mas}`;
+    const dedHit = st.ded.find(d=>d.idx===i);
+    const dedRow = "扣抵" + (st.dedAnchored ? "（基準 " + md(st.dedAnchorDate) + "）" : "") + " " +
+      st.ded.map(d=>`${d.n}:${fmt(d.price)}`).join("  ") +
+      (dedHit ? ` · <b style="color:${MA_COLORS[dedHit.n]}">${dedHit.n}日扣抵</b>` : "");
+    readoutEl.innerHTML = `<b>${s.dates[i]}</b> 開 ${fmt(s.open[i])} 高 ${fmt(s.high[i])} 低 ${fmt(s.low[i])} 收 <b>${MKT==="us" ? "$"+fmt(s.close[i]) : fmt(s.close[i])}</b> <span style="color:${chg>=0?BULL:BEAR}">${sgn(chg)}%</span> ${volTxt}<br>${mas}<br>${dedRow}`;
   }
   function zoom(factor, anchorIdx){
     const N2=N;
@@ -604,7 +651,9 @@ function createChart(canvas, code, uptoDate){
   const api={st, render, applyRange,
     setRange(r){ st.range=r; applyRange(); render(); },
     zoomIn(){ zoom(0.7, st.end); }, zoomOut(){ zoom(1/0.7, st.end); },
-    reset(){ applyRange(); render(); }, step };
+    reset(){ applyRange(); render(); }, step,
+    toggleMarks(){ st.showMarks=!st.showMarks; render(); },
+    toggleDedLines(){ st.showDedLines=!st.showDedLines; render(); } };
   charts.push(api);
   return api;
 }
@@ -1072,6 +1121,8 @@ function cardHTML(rec, kind, runDate){
       <button class="tbtn" data-a="zin">＋</button>
       <button class="tbtn" data-a="zout">－</button>
       <button class="tbtn" data-a="reset">全圖</button>
+      <button class="tbtn on" data-a="marks">標示線</button>
+      <button class="tbtn on" data-a="dedlines">扣抵線</button>
       ${MKT==="tw" && hasIndexData() ? `<button class="tbtn" data-a="compare">大盤線圖比較</button>` : ""}
     </div>
     <div class="readout"></div>
@@ -1109,6 +1160,8 @@ function wireCard(cardEl){
       else if(b.dataset.a==="zin") chart.zoomIn();
       else if(b.dataset.a==="zout") chart.zoomOut();
       else if(b.dataset.a==="reset"){ chart.reset(); cardEl.querySelectorAll(".rng").forEach(x=>x.classList.toggle("on", x.dataset.r==="1Y")); }
+      else if(b.dataset.a==="marks"){ chart.toggleMarks(); b.classList.toggle("on", chart.st.showMarks); }
+      else if(b.dataset.a==="dedlines"){ chart.toggleDedLines(); b.classList.toggle("on", chart.st.showDedLines); }
       else if(b.dataset.a==="prev") chart.step(-1);
       else if(b.dataset.a==="next") chart.step(1);
       else if(b.dataset.a==="compare") openCompare(canvas.dataset.code, compareListFor(cardEl));
